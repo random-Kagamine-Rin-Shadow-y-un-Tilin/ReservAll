@@ -4,7 +4,7 @@
  * - Muestra las notificaciones push de las reservas.
  */
 
-const CACHE_VERSION = "reservall-shell-v4";
+const CACHE_VERSION = "reservall-shell-v5";
 const SHELL_URLS = [
   "/",
   "/index.html",

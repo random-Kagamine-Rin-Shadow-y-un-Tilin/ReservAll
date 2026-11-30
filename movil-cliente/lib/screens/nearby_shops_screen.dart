@@ -20,7 +20,7 @@ class NearbyShopsScreen extends StatefulWidget {
 }
 
 class _NearbyShopsScreenState extends State<NearbyShopsScreen> {
-  static const List<double> _radiusOptionsKm = [1, 3, 5, 10, 15];
+  static const List<double> _radiusOptionsKm = [1, 3, 5, 10, 15, 25, 50, 100];
 
   Position? _userPosition;
   List<Shop> _allShops = const [];
@@ -233,7 +233,7 @@ class _NearbyShopsScreenState extends State<NearbyShopsScreen> {
     return ListView.separated(
       padding: const EdgeInsets.all(12),
       itemCount: _nearbyShops.length,
-      separatorBuilder: (_, _) => const SizedBox(height: 8),
+      separatorBuilder: (_, __) => const SizedBox(height: 8),
       itemBuilder: (context, index) {
         final shop = _nearbyShops[index];
         final minutes = shop.distanciaKm != null

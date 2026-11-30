@@ -16,7 +16,10 @@ class BusinessListScreen extends StatefulWidget {
 }
 
 class _BusinessListScreenState extends State<BusinessListScreen> {
-  static const List<double> _radiusOptionsKm = [1, 3, 5, 10, 25];
+  static const List<double> _radiusOptionsKm = [1, 3, 5, 10, 25, 50, 100];
+  static const List<double> _priceMinOptions = [50, 100, 200];
+  static const List<double> _priceMaxOptions = [200, 500, 1000];
+  static const List<int> _durationMaxOptions = [15, 30, 60, 90, 120];
 
   List<Shop> shops = [];
   List<Map<String, dynamic>> matchedServices = [];
@@ -36,6 +39,9 @@ class _BusinessListScreenState extends State<BusinessListScreen> {
   String orden = "relevancia";
   DateTime? disponibleFecha;
   TimeOfDay? disponibleHora;
+  double? minPrecio;
+  double? maxPrecio;
+  int? maxDuracionMin;
   double? latitud;
   double? longitud;
   double radioKm = 5;
@@ -67,7 +73,7 @@ class _BusinessListScreenState extends State<BusinessListScreen> {
     super.dispose();
   }
 
-  Future <void> _initialLoad() async {
+  Future<void> _initialLoad() async {
     await _loadCategories();
     if (mounted) {
       await _loadShops();
@@ -96,14 +102,17 @@ class _BusinessListScreenState extends State<BusinessListScreen> {
   }
 
   bool _isServiceActive(Map<String, dynamic> servicioMap) {
-    final rawActive = servicioMap['estado_servicio'] ??
+    final rawActive =
+        servicioMap['estado_servicio'] ??
         servicioMap['activo'] ??
         servicioMap['is_active'] ??
         servicioMap['disponible'];
 
     if (rawActive == null) {
-      final estadoStr =
-          (servicioMap['estado'] ?? '').toString().trim().toLowerCase();
+      final estadoStr = (servicioMap['estado'] ?? '')
+          .toString()
+          .trim()
+          .toLowerCase();
       if (estadoStr == 'inactivo' ||
           estadoStr == 'inactive' ||
           estadoStr == 'desactivado') {
@@ -134,9 +143,7 @@ class _BusinessListScreenState extends State<BusinessListScreen> {
       address['direccion_calle'],
       address['numero_local'],
       address['numero_interior'],
-    ]
-        .where((v) => v != null && v.toString().trim().isNotEmpty)
-        .join(' ');
+    ].where((v) => v != null && v.toString().trim().isNotEmpty).join(' ');
     final city = address['ciudad']?.toString().trim();
     final state = address['estado']?.toString().trim();
 
@@ -150,17 +157,104 @@ class _BusinessListScreenState extends State<BusinessListScreen> {
     return raw.isEmpty ? null : raw;
   }
 
+  double? _parsePrice(Map<String, dynamic> svcMap, Shop fallbackShop) {
+    final raw =
+        svcMap['precio'] ??
+        svcMap['precio_servicio'] ??
+        svcMap['tarifa'] ??
+        svcMap['costo'] ??
+        fallbackShop.precioMinimo;
+    if (raw == null) return null;
+    if (raw is num) return raw.toDouble();
+    final cleaned = raw
+        .toString()
+        .replaceAll(RegExp(r'[^0-9.,-]'), '')
+        .replaceAll(',', '')
+        .trim();
+    return double.tryParse(cleaned);
+  }
+
+  int? _parseDuration(Map<String, dynamic> svcMap) {
+    final raw =
+        svcMap['duracion_minutos'] ??
+        svcMap['duracion'] ??
+        svcMap['tiempo_minutos'] ??
+        svcMap['duracionMinutos'];
+    if (raw == null) return null;
+    if (raw is int) return raw;
+    if (raw is num) return raw.round();
+    final cleaned = raw.toString().replaceAll(RegExp(r'[^0-9]'), '').trim();
+    return int.tryParse(cleaned);
+  }
+
+  String _resolveServiceCategory(
+    Map<String, dynamic> svcMap,
+    Shop resolvedShop,
+  ) {
+    final rawCat =
+        svcMap['categoria'] ??
+        svcMap['categoria_servicio'] ??
+        svcMap['categoria_nombre'] ??
+        svcMap['category'];
+    if (rawCat != null && rawCat.toString().trim().isNotEmpty) {
+      return rawCat.toString().trim();
+    }
+    return resolvedShop.categoriaNegocio;
+  }
+
+  bool _matchesShopQuery(Shop shop, String searchTerm) {
+    final term = searchTerm.trim().toLowerCase();
+    if (term.isEmpty) return true;
+    return shop.nombre.toLowerCase().contains(term);
+  }
+
+  bool _matchesHu21ServiceFilters({
+    required String serviceName,
+    required String serviceDescription,
+    required String serviceCategory,
+    required double? price,
+    required int? durationMin,
+    required String searchTerm,
+  }) {
+    final term = searchTerm.trim().toLowerCase();
+    if (term.isNotEmpty) {
+      final matchesServiceName = serviceName.toLowerCase().contains(term);
+      if (!matchesServiceName) return false;
+    }
+
+    if (selectedCategory != "Todos") {
+      final targetCat = selectedCategory.trim().toLowerCase();
+      final svcCat = serviceCategory.trim().toLowerCase();
+      if (svcCat.isNotEmpty && svcCat != targetCat) {
+        return false;
+      }
+    }
+
+    if (minPrecio != null) {
+      if (price == null || price < minPrecio!) return false;
+    }
+
+    if (maxPrecio != null) {
+      if (price == null || price > maxPrecio!) return false;
+    }
+
+    if (maxDuracionMin != null) {
+      if (durationMin == null || durationMin > maxDuracionMin!) return false;
+    }
+
+    return true;
+  }
+
   Future<List<Map<String, dynamic>>> _searchMatchingActiveServices(
     List<Shop> candidateShops,
     String searchTerm,
     int requestId,
   ) async {
     final term = searchTerm.trim().toLowerCase();
-    if (term.isEmpty || candidateShops.isEmpty) return const [];
+    if (candidateShops.isEmpty) return const [];
 
-    final targets = candidateShops.take(15).toList();
+    final targets = candidateShops.take(20).toList();
     final results = <Map<String, dynamic>>[];
-
     await Future.wait(
       targets.map((shop) async {
         try {
@@ -171,35 +265,56 @@ class _BusinessListScreenState extends State<BusinessListScreen> {
             distanciaKm:
                 shopDetail.resolvedShop.distanciaKm ?? shop.distanciaKm,
           );
-          final formattedAddress =
-              _buildAddressFromDetail(shopDetail, resolvedShop);
+          final formattedAddress = _buildAddressFromDetail(
+            shopDetail,
+            resolvedShop,
+          );
 
-          for (final svcMap in shopDetail.servicios) {
+          for (final rawSvc in shopDetail.servicios) {
+            if (rawSvc is! Map) continue;
+            final svcMap = Map<String, dynamic>.from(rawSvc);
             if (!_isServiceActive(svcMap)) continue;
 
-            final int sId = int.tryParse(
+            final int sId =
+                int.tryParse(
                   (svcMap['id_servicio'] ?? svcMap['id'] ?? 0).toString(),
                 ) ??
                 0;
             final String sName =
-                (svcMap['nombre'] ?? svcMap['name'] ?? 'Servicio').toString();
+                (svcMap['nombre'] ??
+                        svcMap['name'] ??
+                        svcMap['titulo'] ??
+                        'Servicio')
+                    .toString();
             final String sDesc = ServiceDescriptionHelper.resolve(
               raw: svcMap,
               serviceId: sId > 0 ? sId : null,
               serviceName: sName,
             );
+            final String sCat = _resolveServiceCategory(svcMap, resolvedShop);
+            final double? parsedPrice = _parsePrice(svcMap, resolvedShop);
+            final int? parsedDuration = _parseDuration(svcMap);
 
-            if (sName.toLowerCase().contains(term) ||
-                sDesc.toLowerCase().contains(term)) {
+            final passes = _matchesHu21ServiceFilters(
+              serviceName: sName,
+              serviceDescription: sDesc,
+              serviceCategory: sCat,
+              price: parsedPrice,
+              durationMin: parsedDuration,
+              searchTerm: term,
+            );
+
+            if (passes) {
               results.add({
                 'shop': resolvedShop,
                 'formattedAddress': formattedAddress,
                 'serviceId': sId,
                 'serviceName': sName,
                 'serviceDescription': sDesc,
-                'duration': svcMap['duracion_minutos'],
-                'price': svcMap['precio'],
-                'image': resolveImageUrl(
+                'serviceCategory': sCat,
+                'duration': parsedDuration,
+                'price': parsedPrice,
+                'image': _getImageUrl(
                   svcMap['imagen'] ??
                       svcMap['imagen_url'] ??
                       svcMap['imagenServicio'] ??
@@ -216,22 +331,29 @@ class _BusinessListScreenState extends State<BusinessListScreen> {
     return results;
   }
 
+  bool get _hasServiceOnlyFilterActive =>
+      minPrecio != null || maxPrecio != null || maxDuracionMin != null;
+
+  bool get _shouldSearchServices =>
+      query.trim().isNotEmpty || _hasServiceOnlyFilterActive;
+
   Future<void> _loadShops() async {
     if (!mounted) return;
     final requestId = ++_requestId;
     final currentQuery = query.trim();
+    final normalizedTerm = currentQuery.toLowerCase();
 
     setState(() {
       isLoading = true;
       errorMessage = null;
-      if (currentQuery.isEmpty) {
+      if (!_shouldSearchServices) {
         matchedServices = [];
       }
     });
 
     try {
       var result = await searchCatalog(
-        q: currentQuery,
+        q: "",
         categoriaId: selectedCategoryId,
         categoria: selectedCategoryId == null && selectedCategory != "Todos"
             ? selectedCategory
@@ -252,42 +374,28 @@ class _BusinessListScreenState extends State<BusinessListScreen> {
           userLng: longitud!,
           maxRadiusKm: radioKm,
         );
-        if (orden != "distancia") {
-          _sortShops(result, orden);
-        }
+      }
+
+      final filteredShops = normalizedTerm.isEmpty
+          ? List<Shop>.from(result)
+          : result.where((s) => _matchesShopQuery(s, normalizedTerm)).toList();
+
+      if (orden != "relevancia" && !(_hasLocation && orden == "distancia")) {
+        _sortShops(filteredShops, orden);
       }
 
       List<Map<String, dynamic>> foundServices = const [];
-      if (currentQuery.isNotEmpty) {
-        var pool = result;
-        if (pool.isEmpty) {
-          pool = await searchCatalog(
-            q: "",
-            categoriaId: selectedCategoryId,
-            categoria: selectedCategoryId == null && selectedCategory != "Todos"
-                ? selectedCategory
-                : null,
-            ciudad: ciudad.isEmpty ? null : ciudad,
-            lat: latitud,
-            lng: longitud,
-            radioKm: _hasLocation ? radioKm : null,
-            fecha: disponibleFecha == null
-                ? null
-                : _formatDate(disponibleFecha!),
-            hora: disponibleHora == null ? null : _formatTime(disponibleHora!),
-            orden: orden,
-          );
-        }
+      if (_shouldSearchServices) {
         foundServices = await _searchMatchingActiveServices(
-          pool,
-          currentQuery,
+          result,
+          normalizedTerm,
           requestId,
         );
       }
 
       if (!mounted || requestId != _requestId) return;
       setState(() {
-        shops = result;
+        shops = filteredShops;
         matchedServices = foundServices;
         isLoading = false;
       });
@@ -311,21 +419,24 @@ class _BusinessListScreenState extends State<BusinessListScreen> {
         break;
       case "precio_asc":
         list.sort(
-          (a, b) => (a.precioMinimo ?? double.infinity)
-              .compareTo(b.precioMinimo ?? double.infinity),
+          (a, b) => (a.precioMinimo ?? double.infinity).compareTo(
+            b.precioMinimo ?? double.infinity,
+          ),
         );
         break;
       case "precio_desc":
         list.sort(
-          (a, b) => (b.precioMaximo ?? b.precioMinimo ?? -1)
-              .compareTo(a.precioMaximo ?? a.precioMinimo ?? -1),
+          (a, b) => (b.precioMaximo ?? b.precioMinimo ?? -1).compareTo(
+            a.precioMaximo ?? a.precioMinimo ?? -1,
+          ),
         );
         break;
       case "distancia":
       default:
         list.sort(
-          (a, b) => (a.distanciaKm ?? double.infinity)
-              .compareTo(b.distanciaKm ?? double.infinity),
+          (a, b) => (a.distanciaKm ?? double.infinity).compareTo(
+            b.distanciaKm ?? double.infinity,
+          ),
         );
         break;
     }
@@ -363,6 +474,217 @@ class _BusinessListScreenState extends State<BusinessListScreen> {
   void _selectRadius(double radius) {
     if (radioKm == radius) return;
     setState(() => radioKm = radius);
+    _loadShops();
+  }
+
+  Future<void> _openSortFilter() async {
+    final selected = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: surfaceColor,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (context) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const ListTile(
+              title: Text(
+                "Ordenar resultados",
+                style: TextStyle(fontWeight: FontWeight.bold),
+              ),
+            ),
+            ListTile(
+              title: const Text("Relevancia"),
+              trailing: orden == "relevancia" ? const Icon(Icons.check) : null,
+              onTap: () => Navigator.pop(context, "relevancia"),
+            ),
+            ListTile(
+              title: const Text("Menor precio"),
+              trailing: orden == "precio_asc" ? const Icon(Icons.check) : null,
+              onTap: () => Navigator.pop(context, "precio_asc"),
+            ),
+            ListTile(
+              title: const Text("Más cercanos"),
+              subtitle: !_hasLocation
+                  ? const Text("Activa tu ubicación para ordenar por distancia")
+                  : null,
+              trailing: orden == "distancia" ? const Icon(Icons.check) : null,
+              onTap: () => Navigator.pop(context, "distancia"),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    if (selected == null || !mounted) return;
+
+    if (selected == "distancia" && !_hasLocation) {
+      await _useMyLocation();
+      return;
+    }
+
+    setState(() => orden = selected);
+    _loadShops();
+  }
+
+  Future<void> _openPriceRangeFilter() async {
+    double? tempMin = minPrecio;
+    double? tempMax = maxPrecio;
+
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: surfaceColor,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (sheetContext) {
+        return StatefulBuilder(
+          builder: (context, setModalState) {
+            return SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      "Filtrar servicios por precio",
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.bold,
+                        color: textMainColor,
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Text(
+                      "Precio mínimo",
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: textSecondaryColor,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 8,
+                      children: [
+                        ChoiceChip(
+                          label: const Text("Sin mín."),
+                          selected: tempMin == null,
+                          selectedColor: secondaryColor,
+                          onSelected: (_) =>
+                              setModalState(() => tempMin = null),
+                        ),
+                        ..._priceMinOptions.map(
+                          (val) => ChoiceChip(
+                            label: Text("\$${val.toStringAsFixed(0)}"),
+                            selected: tempMin == val,
+                            selectedColor: secondaryColor,
+                            onSelected: (_) =>
+                                setModalState(() => tempMin = val),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    Text(
+                      "Precio máximo",
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: textSecondaryColor,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 8,
+                      children: [
+                        ChoiceChip(
+                          label: const Text("Sin máx."),
+                          selected: tempMax == null,
+                          selectedColor: secondaryColor,
+                          onSelected: (_) =>
+                              setModalState(() => tempMax = null),
+                        ),
+                        ..._priceMaxOptions.map(
+                          (val) => ChoiceChip(
+                            label: Text("\$${val.toStringAsFixed(0)}"),
+                            selected: tempMax == val,
+                            selectedColor: secondaryColor,
+                            onSelected: (_) =>
+                                setModalState(() => tempMax = val),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 16),
+                    SizedBox(
+                      width: double.infinity,
+                      child: ElevatedButton(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: primaryColor,
+                          foregroundColor: Colors.white,
+                        ),
+                        onPressed: () => Navigator.pop(sheetContext),
+                        child: const Text("Aplicar"),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+
+    if (!mounted) return;
+    setState(() {
+      minPrecio = tempMin;
+      maxPrecio = tempMax;
+    });
+    _loadShops();
+  }
+
+  Future<void> _openDurationFilter() async {
+    final selected = await showModalBottomSheet<int?>(
+      context: context,
+      backgroundColor: surfaceColor,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (context) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const ListTile(
+              title: Text(
+                "Duración máxima del servicio",
+                style: TextStyle(fontWeight: FontWeight.bold),
+              ),
+            ),
+            ListTile(
+              title: const Text("Cualquier duración"),
+              trailing: maxDuracionMin == null ? const Icon(Icons.check) : null,
+              onTap: () => Navigator.pop(context, null),
+            ),
+            ..._durationMaxOptions.map(
+              (mins) => ListTile(
+                title: Text("Hasta $mins min"),
+                trailing: maxDuracionMin == mins
+                    ? const Icon(Icons.check)
+                    : null,
+                onTap: () => Navigator.pop(context, mins),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    if (!mounted) return;
+    setState(() => maxDuracionMin = selected);
     _loadShops();
   }
 
@@ -458,6 +780,9 @@ class _BusinessListScreenState extends State<BusinessListScreen> {
       orden = "relevancia";
       disponibleFecha = null;
       disponibleHora = null;
+      minPrecio = null;
+      maxPrecio = null;
+      maxDuracionMin = null;
       latitud = null;
       longitud = null;
       radioKm = 5;
@@ -471,8 +796,24 @@ class _BusinessListScreenState extends State<BusinessListScreen> {
       ciudad.isNotEmpty ||
       selectedCategory != "Todos" ||
       disponibleFecha != null ||
+      minPrecio != null ||
+      maxPrecio != null ||
+      maxDuracionMin != null ||
       latitud != null ||
       orden != "relevancia";
+
+  String _getImageUrl(dynamic rawImage) {
+    if (rawImage == null) return '';
+    String img = rawImage.toString().trim();
+    if (img.isEmpty || img == 'null') return '';
+    if (img.startsWith("http://") || img.startsWith("https://")) {
+      return img;
+    }
+    if (img.startsWith("/")) {
+      return "http://10.0.0.6:8000$img";
+    }
+    return "http://10.0.0.6:8000/static/$img";
+  }
 
   String _priceLabel(Shop shop) {
     if (shop.precioMinimo == null && shop.precioMaximo == null) {
@@ -490,7 +831,9 @@ class _BusinessListScreenState extends State<BusinessListScreen> {
 
   String _singlePriceLabel(dynamic rawPrice) {
     if (rawPrice == null) return "Precio no disponible";
-    final value = double.tryParse(rawPrice.toString());
+    final value = rawPrice is num
+        ? rawPrice.toDouble()
+        : double.tryParse(rawPrice.toString());
     if (value == null) return "\$$rawPrice";
     return "\$${value.toStringAsFixed(2)}";
   }
@@ -512,7 +855,8 @@ class _BusinessListScreenState extends State<BusinessListScreen> {
     final dynamic duration = item['duration'];
     final String priceText = _singlePriceLabel(item['price']);
     final String imgUrl = (item['image'] as String?) ?? '';
-    final String addressDisplay = formattedAddress ??
+    final String addressDisplay =
+        formattedAddress ??
         shop.direccion ??
         shop.ciudad ??
         "Ubicación no registrada";
@@ -592,10 +936,7 @@ class _BusinessListScreenState extends State<BusinessListScreen> {
                 const SizedBox(height: 4),
                 Text(
                   sDesc,
-                  style: TextStyle(
-                    fontSize: 13.5,
-                    color: textSecondaryColor,
-                  ),
+                  style: TextStyle(fontSize: 13.5, color: textSecondaryColor),
                 ),
                 const SizedBox(height: 14),
                 Row(
@@ -763,9 +1104,11 @@ class _BusinessListScreenState extends State<BusinessListScreen> {
         centerTitle: true,
         actions: [
           IconButton(
-            tooltip: "Actualizar",
-            icon: const Icon(Icons.refresh),
-            onPressed: _loadShops,
+            tooltip: 'Negocios favoritos',
+            icon: const Icon(Icons.favorite, color: Colors.white),
+            onPressed: () {
+              Navigator.pushNamed(context, '/favorites');
+            },
           ),
         ],
       ),
@@ -909,6 +1252,8 @@ class _BusinessListScreenState extends State<BusinessListScreen> {
   bool get _hasLocation => latitud != null && longitud != null;
 
   Widget _buildFilterBar() {
+    final hasPriceFilter = minPrecio != null || maxPrecio != null;
+
     return SizedBox(
       height: 44,
       child: ListView(
@@ -916,6 +1261,27 @@ class _BusinessListScreenState extends State<BusinessListScreen> {
         padding: const EdgeInsets.symmetric(horizontal: 12),
         children: [
           _nearbyActionButton(),
+          const SizedBox(width: 6),
+          _filterButton(
+            icon: Icons.sort,
+            active: orden != "relevancia",
+            tooltip: "Ordenar resultados",
+            onPressed: _openSortFilter,
+          ),
+          const SizedBox(width: 6),
+          _filterButton(
+            icon: Icons.payments_outlined,
+            active: hasPriceFilter,
+            tooltip: "Precio mín / máx",
+            onPressed: _openPriceRangeFilter,
+          ),
+          const SizedBox(width: 6),
+          _filterButton(
+            icon: Icons.timer_outlined,
+            active: maxDuracionMin != null,
+            tooltip: "Duración máxima",
+            onPressed: _openDurationFilter,
+          ),
           const SizedBox(width: 6),
           _filterButton(
             icon: Icons.event_available,
@@ -960,9 +1326,7 @@ class _BusinessListScreenState extends State<BusinessListScreen> {
               size: 18,
             ),
       label: Text(
-        _hasLocation
-            ? "Cerca · ${radioKm.toStringAsFixed(0)} km"
-            : "Cercanos",
+        _hasLocation ? "Cerca · ${radioKm.toStringAsFixed(0)} km" : "Cercanos",
         style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
       ),
     );
@@ -997,6 +1361,33 @@ class _BusinessListScreenState extends State<BusinessListScreen> {
     );
   }
 
+  Widget _buildSectionHeader(String title, int count) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 10, 14, 4),
+      child: Row(
+        children: [
+          Text(
+            title,
+            style: TextStyle(
+              color: textMainColor,
+              fontSize: 14,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+          const SizedBox(width: 6),
+          Text(
+            "($count)",
+            style: TextStyle(
+              color: textSecondaryColor,
+              fontSize: 13,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildBody() {
     if (isLoading) {
       return Center(child: CircularProgressIndicator(color: primaryColor));
@@ -1028,15 +1419,15 @@ class _BusinessListScreenState extends State<BusinessListScreen> {
       );
     }
 
-    final isSearching = query.trim().isNotEmpty;
-
-    if (isSearching) {
+    if (_hasServiceOnlyFilterActive) {
       if (matchedServices.isEmpty) {
         return Center(
           child: Padding(
             padding: const EdgeInsets.all(24),
             child: Text(
-              "No se encontraron servicios activos para \"$query\".",
+              query.trim().isNotEmpty
+                  ? "No se encontraron servicios activos para \"$query\" con los filtros seleccionados."
+                  : "No se encontraron servicios activos con los filtros seleccionados.",
               textAlign: TextAlign.center,
               style: TextStyle(fontSize: 16, color: textSecondaryColor),
             ),
@@ -1056,6 +1447,39 @@ class _BusinessListScreenState extends State<BusinessListScreen> {
       );
     }
 
+    if (query.trim().isNotEmpty) {
+      if (shops.isEmpty && matchedServices.isEmpty) {
+        return Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Text(
+              "No se encontraron coincidencias para \"$query\".",
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 16, color: textSecondaryColor),
+            ),
+          ),
+        );
+      }
+
+      return RefreshIndicator(
+        color: primaryColor,
+        onRefresh: _loadShops,
+        child: ListView(
+          padding: const EdgeInsets.only(bottom: 16),
+          children: [
+            if (shops.isNotEmpty) ...[
+              _buildSectionHeader("Negocios", shops.length),
+              ...shops.map(_buildShopCard),
+            ],
+            if (matchedServices.isNotEmpty) ...[
+              _buildSectionHeader("Servicios", matchedServices.length),
+              ...matchedServices.map(_buildServiceCard),
+            ],
+          ],
+        ),
+      );
+    }
+
     if (shops.isEmpty) {
       return Center(
         child: Padding(
@@ -1063,8 +1487,8 @@ class _BusinessListScreenState extends State<BusinessListScreen> {
           child: Text(
             _hasActiveFilters
                 ? _hasLocation
-                    ? "No se encontraron negocios dentro de ${radioKm.toStringAsFixed(0)} km con los filtros seleccionados."
-                    : "No se encontraron negocios con los filtros seleccionados."
+                      ? "No se encontraron negocios dentro de ${radioKm.toStringAsFixed(0)} km con los filtros seleccionados."
+                      : "No se encontraron negocios con los filtros seleccionados."
                 : "No hay negocios registrados por el momento.",
             textAlign: TextAlign.center,
             style: TextStyle(fontSize: 16, color: textSecondaryColor),
@@ -1090,6 +1514,7 @@ class _BusinessListScreenState extends State<BusinessListScreen> {
     final String sDesc = item['serviceDescription'] as String;
     final String priceText = _singlePriceLabel(item['price']);
     final String imgUrl = (item['image'] as String?) ?? '';
+    final dynamic duration = item['duration'];
 
     return Card(
       color: surfaceColor,
@@ -1146,19 +1571,30 @@ class _BusinessListScreenState extends State<BusinessListScreen> {
                       sDesc,
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: textSecondaryColor,
-                        fontSize: 12,
-                      ),
+                      style: TextStyle(color: textSecondaryColor, fontSize: 12),
                     ),
                     const SizedBox(height: 6),
-                    Text(
-                      priceText,
-                      style: TextStyle(
-                        color: primaryColor,
-                        fontWeight: FontWeight.bold,
-                        fontSize: 13.5,
-                      ),
+                    Row(
+                      children: [
+                        Text(
+                          priceText,
+                          style: TextStyle(
+                            color: primaryColor,
+                            fontWeight: FontWeight.bold,
+                            fontSize: 13.5,
+                          ),
+                        ),
+                        if (duration != null) ...[
+                          const Spacer(),
+                          Text(
+                            "$duration min",
+                            style: TextStyle(
+                              color: textSecondaryColor,
+                              fontSize: 11.5,
+                            ),
+                          ),
+                        ],
+                      ],
                     ),
                   ],
                 ),
@@ -1181,7 +1617,7 @@ class _BusinessListScreenState extends State<BusinessListScreen> {
   }
 
   Widget _buildShopCard(Shop shop) {
-    final imageUrl = resolveImageUrl(shop.imagenNegocio);
+    final imageUrl = _getImageUrl(shop.imagenNegocio);
     final address = shop.direccion ?? shop.ciudad ?? "Ubicación no registrada";
     final distanceText = _distanceLabel(shop);
 
@@ -1324,27 +1760,6 @@ class _BusinessListScreenState extends State<BusinessListScreen> {
                       ),
                     ],
                     const SizedBox(height: 4),
-                    Row(
-                      children: [
-                        Icon(
-                          shop.valoracion == null
-                              ? Icons.star_border
-                              : Icons.star,
-                          color: Colors.amber,
-                          size: 15,
-                        ),
-                        const SizedBox(width: 3),
-                        Text(
-                          shop.valoracion == null
-                              ? "Sin valoraciones"
-                              : shop.valoracion!.toStringAsFixed(1),
-                          style: TextStyle(
-                            color: textSecondaryColor,
-                            fontSize: 11,
-                          ),
-                        ),
-                      ],
-                    ),
                   ],
                 ),
               ),

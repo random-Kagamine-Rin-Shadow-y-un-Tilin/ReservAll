@@ -12,10 +12,10 @@ class HomeScreen extends StatefulWidget {
 class _HomeScreenState extends State<HomeScreen> {
   int _selectedIndex = 0;
 
-  final List<Widget> _screens = [
+  late final List<Widget> _screens = [
     const _HomeContent(),
     const BookingListScreen(),
-    const ProfileScreen(),
+    ProfileScreen(),
   ];
 
   void _onItemTapped(int index) {
@@ -28,19 +28,21 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: const Color(0xFFFAF6F1),
-      appBar: AppBar(
-        title: const Text('SRLN'),
-        backgroundColor: const Color(0xFFE2725B),
-        centerTitle: true,
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.favorite, color: Colors.white),
-            onPressed: () {
-              Navigator.pushNamed(context, '/favorites');
-            },
-          ),
-        ],
-      ),
+      appBar: _selectedIndex == 0
+          ? AppBar(
+              title: const Text('Reserv All'),
+              backgroundColor: const Color(0xFFE2725B),
+              centerTitle: true,
+              actions: [
+                IconButton(
+                  icon: const Icon(Icons.favorite, color: Colors.white),
+                  onPressed: () {
+                    Navigator.pushNamed(context, '/favorites');
+                  },
+                ),
+              ],
+            )
+          : null,
       body: _screens[_selectedIndex],
       bottomNavigationBar: BottomNavigationBar(
         currentIndex: _selectedIndex,
@@ -66,88 +68,119 @@ class _HomeContent extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Center(
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.all(24),
-        child: Column(
-          children: [
-            const Text(
-              'Agenda tu próxima cita en segundos',
-              style: TextStyle(
-                fontSize: 24,
-                fontWeight: FontWeight.bold,
-                color: Color(0xFF2B2118),
-              ),
-              textAlign: TextAlign.center,
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        return SingleChildScrollView(
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 20),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              minHeight: (constraints.maxHeight - 40).clamp(0.0, double.infinity),
             ),
-            const SizedBox(height: 10),
-            const Text(
-              'Restaurantes, barberías, spas y más: todo en un solo lugar, '
-              'sin llamadas ni esperas.',
-              style: TextStyle(fontSize: 14, color: Color(0xFF7A7267)),
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: 20),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.center,
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
               children: [
-                _categoryCard(
-                  context,
-                  Icons.restaurant,
-                  'Restaurante',
-                  const Color(0xFFE9C46A),
+                Column(
+                  children: const [
+                    Text(
+                      'Agenda tu próxima cita en segundos',
+                      style: TextStyle(
+                        fontSize: 30,
+                        fontWeight: FontWeight.bold,
+                        color: Color(0xFF2B2118),
+                      ),
+                      textAlign: TextAlign.center,
+                    ),
+                    SizedBox(height: 10),
+                    Text(
+                      'Restaurantes, barberías, spas y más: todo en un solo lugar, '
+                      'sin llamadas ni esperas.',
+                      style: TextStyle(
+                        fontSize: 14.5,
+                        color: Color(0xFF7A7267),
+                        height: 1.35,
+                      ),
+                      textAlign: TextAlign.center,
+                    ),
+                  ],
                 ),
-                const SizedBox(width: 12),
-                _categoryCard(
-                  context,
-                  Icons.cut,
-                  'Barberia',
-                  const Color(0xFF2A9D8F),
+                Column(
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: _categoryCard(
+                            context,
+                            Icons.restaurant,
+                            'Restaurante',
+                            const Color(0xFFE9C46A),
+                          ),
+                        ),
+                        const SizedBox(width: 14),
+                        Expanded(
+                          child: _categoryCard(
+                            context,
+                            Icons.cut,
+                            'Barberia',
+                            const Color(0xFF2A9D8F),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 14),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: _categoryCard(
+                            context,
+                            Icons.spa,
+                            'Spa',
+                            const Color(0xFFE2725B),
+                          ),
+                        ),
+                        const SizedBox(width: 14),
+                        Expanded(
+                          child: _categoryCard(
+                            context,
+                            Icons.brush,
+                            'Belleza',
+                            const Color(0xFFE63946),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+                SizedBox(
+                  width: double.infinity,
+                  child: ElevatedButton(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: const Color(0xFFE2725B),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 40,
+                        vertical: 15,
+                      ),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                    onPressed: () {
+                      Navigator.pushNamed(context, '/business');
+                    },
+                    child: const Text(
+                      'Buscar negocios',
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 15,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
                 ),
               ],
             ),
-            const SizedBox(height: 12),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                _categoryCard(
-                  context,
-                  Icons.spa,
-                  'Spa',
-                  const Color(0xFFE2725B),
-                ),
-                const SizedBox(width: 12),
-                _categoryCard(
-                  context,
-                  Icons.brush,
-                  'Belleza',
-                  const Color(0xFFE63946),
-                ),
-              ],
-            ),
-            const SizedBox(height: 20),
-            ElevatedButton(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFFE2725B),
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 40,
-                  vertical: 14,
-                ),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
-                ),
-              ),
-              onPressed: () {
-                Navigator.pushNamed(context, '/business');
-              },
-              child: const Text(
-                'Buscar negocios',
-                style: TextStyle(color: Colors.white),
-              ),
-            ),
-          ],
-        ),
-      ),
+          ),
+        );
+      },
     );
   }
 
@@ -162,8 +195,7 @@ class _HomeContent extends StatelessWidget {
         Navigator.pushNamed(context, '/business', arguments: title);
       },
       child: Container(
-        width: 120,
-        height: 120,
+        height: 132,
         decoration: BoxDecoration(
           color: Colors.white,
           borderRadius: BorderRadius.circular(12),
@@ -172,12 +204,13 @@ class _HomeContent extends StatelessWidget {
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Icon(icon, size: 32, color: color),
-            const SizedBox(height: 6),
+            Icon(icon, size: 36, color: color),
+            const SizedBox(height: 8),
             Text(
               title,
               style: const TextStyle(
                 fontWeight: FontWeight.bold,
+                fontSize: 14.5,
                 color: Color(0xFF2B2118),
               ),
             ),

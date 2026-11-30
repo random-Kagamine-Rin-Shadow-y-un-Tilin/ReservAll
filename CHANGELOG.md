@@ -1,3 +1,10 @@
+## [1.1.2](https://github.com/random-Kagamine-Rin-Shadow-y-un-Tilin/ReservAll/compare/v1.1.1...v1.1.2) (2026-11-30)
+
+
+### Bug Fixes
+
+* Logo con paleta de colores ([46e0233](https://github.com/random-Kagamine-Rin-Shadow-y-un-Tilin/ReservAll/commit/46e02336f5b32c21d2a771e75a192a6a38c6c896))
+
 ## [1.1.1](https://github.com/random-Kagamine-Rin-Shadow-y-un-Tilin/ReservAll/compare/v1.1.0...v1.1.1) (2026-11-30)
 
 

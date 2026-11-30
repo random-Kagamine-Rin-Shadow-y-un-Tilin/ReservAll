@@ -1,10 +1,9 @@
-import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
-import '/models/shop.dart';
-import '/services/api_service.dart';
+import '../../models/shop.dart';
+import '../../services/api_service.dart';
 import '/screens/business/business_map_screen.dart';
 
 class BookingListScreen extends StatefulWidget {
@@ -18,7 +17,11 @@ class _BookingListScreenState extends State<BookingListScreen> {
   bool isLoading = true;
   List<dynamic> reservations = [];
   String selectedFilter = 'Todas';
-  String currentUserName = 'Cliente (cuenta actual)';
+  String sortMode = 'recientes';
+  bool dateAscending = true;
+  DateTime? filterSpecificDate;
+  String currentUserName = 'Cliente';
+  final Map<int, ShopDetail> _shopDetailCache = {};
 
   final Color primaryColor = const Color(0xFFE2725B);
   final Color secondaryColor = const Color(0xFF2A9D8F);
@@ -32,6 +35,20 @@ class _BookingListScreenState extends State<BookingListScreen> {
     super.initState();
     _loadCurrentUserName();
     _fetchReservations();
+  }
+
+  bool get _hasActiveFilters =>
+      selectedFilter != 'Todas' ||
+      sortMode != 'recientes' ||
+      filterSpecificDate != null;
+
+  void _clearAllFilters() {
+    setState(() {
+      selectedFilter = 'Todas';
+      sortMode = 'recientes';
+      dateAscending = true;
+      filterSpecificDate = null;
+    });
   }
 
   String? _extractNameFromJson(dynamic rawJson) {
@@ -51,7 +68,8 @@ class _BookingListScreenState extends State<BookingListScreen> {
     }
     if (rawJson is Map) {
       final map = Map<String, dynamic>.from(rawJson);
-      final candidate = map['nombre'] ??
+      final candidate =
+          map['nombre'] ??
           map['name'] ??
           map['full_name'] ??
           map['nombre_completo'] ??
@@ -127,50 +145,248 @@ class _BookingListScreenState extends State<BookingListScreen> {
     return fallback;
   }
 
-  dynamic _extractReservationId(Map<dynamic, dynamic> res) {
-    return res['id_reserva'] ??
-        res['id'] ??
-        res['reserva_id'] ??
-        res['booking_id'];
-  }
+  String? _formatAddress(dynamic rawAddress) {
+    if (rawAddress == null) return null;
+    if (rawAddress is List && rawAddress.isNotEmpty) {
+      return _formatAddress(rawAddress.first);
+    }
+    if (rawAddress is String) {
+      final trimmed = rawAddress.trim();
+      if (trimmed.isEmpty || trimmed.toLowerCase() == 'null') return null;
+      return trimmed;
+    }
+    if (rawAddress is Map) {
+      final map = Map<String, dynamic>.from(rawAddress);
+      final direct = _formatAddress(
+        map['direccion_completa'] ??
+            map['formatted_address'] ??
+            map['direccion'] ??
+            map['direcciones_negocio'],
+      );
+      if (direct != null) return direct;
 
-  dynamic _extractBusinessId(Map<dynamic, dynamic> res) {
-    final negocioObj = res['negocio'] is Map
-        ? Map<String, dynamic>.from(res['negocio'] as Map)
-        : const <String, dynamic>{};
-    return res['negocio_id'] ??
-        res['id_negocio'] ??
-        negocioObj['id_negocio'] ??
-        negocioObj['id'] ??
-        negocioObj['business_id'];
-  }
+      final street =
+          [
+                map['direccion_calle'] ?? map['calle'] ?? map['street'],
+                map['numero_local'] ?? map['numero_exterior'] ?? map['numero'],
+                map['numero_interior'] ?? map['interior'],
+              ]
+              .where((v) => v != null && v.toString().trim().isNotEmpty)
+              .map((v) => v.toString().trim())
+              .join(' ');
 
-  Future<List<dynamic>> _requestReservationsList() async {
-    final headers = await _getAuthHeaders();
-    final response = await http.get(
-      Uri.parse("$baseUrl/client/reservations"),
-      headers: headers,
-    );
+      final colonia = map['colonia']?.toString().trim();
+      final city = map['ciudad']?.toString().trim();
+      final state = map['estado']?.toString().trim();
+      final postalCode = (map['codigo_postal'] ?? map['cp'])?.toString().trim();
 
-    if (response.statusCode == 200) {
-      debugPrint("RESERVAS_JSON: ${response.body}");
-      final data = jsonDecode(response.body);
-      if (data is List) return data;
-      if (data is Map) {
-        final list =
-            data['reservas'] ?? data['reservations'] ?? data['items'] ?? [];
-        if (list is List) return list;
+      final parts = <String>[];
+      if (street.isNotEmpty) parts.add(street);
+      if (colonia != null && colonia.isNotEmpty) parts.add(colonia);
+      if (city != null && city.isNotEmpty) parts.add(city);
+      if (state != null && state.isNotEmpty) parts.add(state);
+      if (postalCode != null && postalCode.isNotEmpty) {
+        parts.add("C.P. $postalCode");
       }
-      return const [];
+
+      if (parts.isNotEmpty) return parts.join(', ');
+    }
+    return null;
+  }
+
+  String? _resolveShopAddress(Map<String, dynamic> source) {
+    final negocioMap = source['negocio'] is Map
+        ? Map<String, dynamic>.from(source['negocio'] as Map)
+        : <String, dynamic>{};
+    final shopMap = source['shop'] is Map
+        ? Map<String, dynamic>.from(source['shop'] as Map)
+        : <String, dynamic>{};
+    final dataMap = source['data'] is Map
+        ? Map<String, dynamic>.from(source['data'] as Map)
+        : <String, dynamic>{};
+
+    final candidates = [
+      source['direcciones_negocio'],
+      source['direccion'],
+      source['ubicacion'],
+      source['direccion_negocio'],
+      source['address'],
+      source['direccion_obj'],
+      negocioMap['direcciones_negocio'],
+      negocioMap['direccion'],
+      negocioMap['ubicacion'],
+      negocioMap['direccion_obj'],
+      shopMap['direcciones_negocio'],
+      shopMap['direccion'],
+      shopMap['ubicacion'],
+      dataMap['direcciones_negocio'],
+      dataMap['direccion'],
+      dataMap['ubicacion'],
+    ];
+
+    for (final candidate in candidates) {
+      final formatted = _formatAddress(candidate);
+      if (formatted != null) return formatted;
     }
 
-    final detail = _extractErrorDetail(
-      response.body,
-      (response.statusCode == 401 || response.statusCode == 403)
-          ? 'No tienes permiso para consultar estas reservas.'
-          : 'No se pudieron cargar las reservas',
+    return _formatAddress(source);
+  }
+
+  String? _resolveImageUrl(dynamic rawImage) {
+    if (rawImage == null) return null;
+    final img = rawImage.toString().trim();
+    if (img.isEmpty || img.toLowerCase() == 'null') return null;
+    if (img.startsWith('http://') || img.startsWith('https://')) {
+      return img;
+    }
+    if (img.startsWith('/')) {
+      return "$baseUrl$img";
+    }
+    return "$baseUrl/static/$img";
+  }
+
+  String _resolveServiceLabel(Map<String, dynamic> source) {
+    final servicioObj = source['servicio'] is Map
+        ? Map<String, dynamic>.from(source['servicio'] as Map)
+        : <String, dynamic>{};
+
+    final rawName =
+        (source['servicio_nombre'] ??
+                source['nombre_servicio'] ??
+                servicioObj['nombre'] ??
+                servicioObj['name'])
+            ?.toString()
+            .trim();
+
+    if (rawName != null && rawName.isNotEmpty) {
+      return rawName;
+    }
+
+    final servicioId =
+        source['servicio_id'] ??
+        servicioObj['id_servicio'] ??
+        servicioObj['id'];
+    if (servicioId != null && servicioId.toString().trim().isNotEmpty) {
+      return "Servicio #${servicioId.toString().trim()}";
+    }
+
+    return "Servicio agendado";
+  }
+
+  int _parseReservationId(Map<String, dynamic> map) {
+    final raw = map['id_reserva'] ?? map['id'] ?? map['reservation_id'] ?? 0;
+    return int.tryParse(raw.toString().trim()) ?? 0;
+  }
+
+  DateTime? _parseCreatedAt(Map<String, dynamic> map) {
+    final raw = map['fecha_creacion'] ?? map['created_at'] ?? map['creado_en'];
+    if (raw == null) return null;
+    return DateTime.tryParse(raw.toString().trim());
+  }
+
+  DateTime? _parseDateOnly(dynamic rawDateValue) {
+    if (rawDateValue == null) return null;
+    final rawDate = rawDateValue.toString().trim();
+    if (rawDate.isEmpty) return null;
+
+    if (rawDate.contains('/')) {
+      final parts = rawDate.split('/');
+      if (parts.length == 3) {
+        final d = int.tryParse(parts[0]);
+        final m = int.tryParse(parts[1]);
+        final y = int.tryParse(parts[2]);
+        if (d != null && m != null && y != null) {
+          return DateTime(y, m, d);
+        }
+      }
+    }
+
+    final parsed = DateTime.tryParse(rawDate);
+    if (parsed != null) {
+      return DateTime(parsed.year, parsed.month, parsed.day);
+    }
+    return null;
+  }
+
+  DateTime _parseBookingDateTime(Map<String, dynamic> map) {
+    final datePart =
+        _parseDateOnly(map['fecha']) ?? DateTime.fromMillisecondsSinceEpoch(0);
+    final rawTime = (map['hora_inicio'] ?? map['hora'] ?? '00:00:00')
+        .toString()
+        .trim();
+
+    int hour = 0;
+    int minute = 0;
+    int second = 0;
+    if (rawTime.contains(':')) {
+      final tParts = rawTime.split(':');
+      hour = int.tryParse(tParts[0]) ?? 0;
+      minute = tParts.length > 1 ? (int.tryParse(tParts[1]) ?? 0) : 0;
+      second = tParts.length > 2 ? (int.tryParse(tParts[2]) ?? 0) : 0;
+    }
+
+    return DateTime(
+      datePart.year,
+      datePart.month,
+      datePart.day,
+      hour,
+      minute,
+      second,
     );
-    throw Exception(detail);
+  }
+
+  String _formatDateIso(DateTime d) {
+    return "${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}";
+  }
+
+  int _compareByCreation(Map<String, dynamic> mapA, Map<String, dynamic> mapB) {
+    final idA = _parseReservationId(mapA);
+    final idB = _parseReservationId(mapB);
+    if (idA != 0 || idB != 0) {
+      return idA.compareTo(idB);
+    }
+
+    final createdA = _parseCreatedAt(mapA);
+    final createdB = _parseCreatedAt(mapB);
+    if (createdA != null && createdB != null) {
+      return createdA.compareTo(createdB);
+    }
+
+    return _parseBookingDateTime(mapA).compareTo(_parseBookingDateTime(mapB));
+  }
+
+  int _compareReservations(dynamic a, dynamic b) {
+    final mapA = a is Map ? Map<String, dynamic>.from(a) : <String, dynamic>{};
+    final mapB = b is Map ? Map<String, dynamic>.from(b) : <String, dynamic>{};
+
+    if (sortMode == 'por_fecha') {
+      final cmpDate = _parseBookingDateTime(
+        mapA,
+      ).compareTo(_parseBookingDateTime(mapB));
+      if (cmpDate != 0) {
+        return dateAscending ? cmpDate : -cmpDate;
+      }
+      return -_compareByCreation(mapA, mapB);
+    }
+
+    final cmpCreated = _compareByCreation(mapA, mapB);
+    return sortMode == 'recientes' ? -cmpCreated : cmpCreated;
+  }
+
+  Future<void> _pickFilterDate() async {
+    final initial = filterSpecificDate ?? DateTime.now();
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: initial,
+      firstDate: DateTime(2024),
+      lastDate: DateTime.now().add(const Duration(days: 365)),
+    );
+    if (picked != null) {
+      setState(() {
+        filterSpecificDate = DateTime(picked.year, picked.month, picked.day);
+        sortMode = 'por_fecha';
+      });
+    }
   }
 
   Future<void> _fetchReservations() async {
@@ -178,187 +394,610 @@ class _BookingListScreenState extends State<BookingListScreen> {
     setState(() => isLoading = true);
 
     try {
-      final parsedList = await _requestReservationsList();
+      final headers = await _getAuthHeaders();
+      final response = await http.get(
+        Uri.parse("$baseUrl/client/reservations"),
+        headers: headers,
+      );
+
       if (!mounted) return;
-      setState(() {
-        reservations = parsedList;
-        isLoading = false;
-      });
-    } catch (e) {
+
+      if (response.statusCode == 200) {
+        debugPrint("GET /client/reservations => ${response.body}");
+        final data = jsonDecode(response.body);
+        List<dynamic> parsed = [];
+        if (data is List) {
+          parsed = List<dynamic>.from(data);
+        } else if (data is Map) {
+          final rawList =
+              data['reservas'] ?? data['reservations'] ?? data['items'] ?? [];
+          if (rawList is List) {
+            parsed = List<dynamic>.from(rawList);
+          }
+        }
+
+        setState(() {
+          reservations = parsed;
+          isLoading = false;
+        });
+      } else {
+        setState(() => isLoading = false);
+        final detail = _extractErrorDetail(
+          response.body,
+          (response.statusCode == 401 || response.statusCode == 403)
+              ? 'No tienes permiso para consultar estas reservas.'
+              : 'No se pudieron cargar las reservas',
+        );
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text("Error: $detail"),
+            backgroundColor: Colors.red,
+          ),
+        );
+      }
+    } catch (_) {
       if (!mounted) return;
       setState(() => isLoading = false);
-      final msg = e.toString().replaceFirst('Exception: ', '');
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            msg.isNotEmpty ? "Error: $msg" : "Error de conexión con el servidor.",
-          ),
+        const SnackBar(
+          content: Text("Error de conexión con el servidor."),
           backgroundColor: Colors.red,
         ),
       );
     }
   }
 
-  Future<Map<String, dynamic>?> _fetchSingleReservationFromSupabase(
-    dynamic reservationId,
-  ) async {
-    if (reservationId == null) return null;
-    final list = await _requestReservationsList();
-    final targetId = reservationId.toString().trim();
-    for (final raw in list) {
-      if (raw is Map) {
-        final map = Map<String, dynamic>.from(raw);
-        final id = _extractReservationId(map)?.toString().trim();
-        if (id == targetId) {
-          return map;
-        }
-      }
-    }
-    return null;
-  }
-
-  Future<bool> _cancelReservationById(dynamic reservationId) async {
+  Future<void> _cancelReservation(dynamic reservationId) async {
     try {
       final headers = await _getAuthHeaders();
       final response = await http.patch(
-        Uri.parse('$baseUrl/client/reservations/$reservationId/cancel'),
+        Uri.parse("$baseUrl/client/reservations/$reservationId/cancel"),
         headers: headers,
       );
 
-      if (!mounted) return false;
+      if (!mounted) return;
 
       if (response.statusCode == 200 || response.statusCode == 204) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-            content: Text('Reserva cancelada correctamente.'),
+            content: Text("Reserva cancelada correctamente."),
             backgroundColor: Colors.green,
           ),
         );
-        return true;
+        _fetchReservations();
       } else {
         final detail = _extractErrorDetail(
           response.body,
-          'No se pudo cancelar la reserva.',
+          (response.statusCode == 401 || response.statusCode == 403)
+              ? 'Solo el usuario propietario de la reserva puede modificarla.'
+              : 'No se pudo cancelar',
         );
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Error: $detail'),
+            content: Text("Error: $detail"),
             backgroundColor: Colors.red,
           ),
         );
-        return false;
       }
     } catch (_) {
-      if (!mounted) return false;
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Error de conexión al cancelar.'),
+          content: Text("Error de conexión al cancelar."),
           backgroundColor: Colors.red,
         ),
       );
-      return false;
     }
   }
 
-  String _getImageUrl(dynamic rawImage) => resolveImageUrl(rawImage);
+  String _resolveClientName(Map<String, dynamic> res) {
+    final clienteObj = res['cliente'] is Map
+        ? Map<String, dynamic>.from(res['cliente'] as Map)
+        : <String, dynamic>{};
+    final usuarioObj = res['usuario'] is Map
+        ? Map<String, dynamic>.from(res['usuario'] as Map)
+        : <String, dynamic>{};
 
-  String? _buildAddressFromShopDetail(ShopDetail? shopDetail, Shop? resolvedShop) {
-    final address = shopDetail?.direccion;
-    if (address == null) {
-      final raw = resolvedShop?.direccion?.trim() ?? '';
-      return raw.isEmpty ? null : raw;
+    final fromReservation =
+        _extractNameFromJson(res['cliente_nombre']) ??
+        _extractNameFromJson(res['nombre_cliente']) ??
+        _extractNameFromJson(res['usuario_nombre']) ??
+        _extractNameFromJson(clienteObj) ??
+        _extractNameFromJson(usuarioObj) ??
+        (res['cliente'] is String
+            ? _extractNameFromJson(res['cliente'])
+            : null);
+
+    if (fromReservation != null && fromReservation.isNotEmpty) {
+      return fromReservation;
     }
 
-    final street = [
-      address['direccion_calle'],
-      address['numero_local'],
-      address['numero_interior'],
-    ]
-        .where((value) => value != null && value.toString().trim().isNotEmpty)
-        .join(' ');
-    final city = address['ciudad'];
-    final state = address['estado'];
-
-    final parts = <String>[];
-    if (street.isNotEmpty) parts.add(street);
-    if (city != null && city.toString().trim().isNotEmpty) {
-      parts.add(city.toString());
-    }
-    if (state != null && state.toString().trim().isNotEmpty) {
-      parts.add(state.toString());
+    if (currentUserName.trim().isNotEmpty) {
+      return currentUserName.trim();
     }
 
-    if (parts.isNotEmpty) return parts.join(', ');
-    final fallbackRaw = resolvedShop?.direccion?.trim() ?? '';
-    return fallbackRaw.isEmpty ? null : fallbackRaw;
+    return 'Cliente';
   }
 
-  Shop? _buildFallbackShop(
-    Map<String, dynamic> detailData,
-    dynamic bizId,
-    String businessName,
-    String? addressText,
-    String imageUrl,
-  ) {
-    final negocioObj = detailData['negocio'] is Map
-        ? Map<String, dynamic>.from(detailData['negocio'] as Map)
-        : const <String, dynamic>{};
+  Shop? _buildTargetShop({
+    required dynamic negocioId,
+    required String nombreNegocio,
+    String? direccionNegocio,
+    String? imagenNegocio,
+    Shop? fetchedShop,
+    Map<String, dynamic>? shopRawData,
+  }) {
+    if (fetchedShop != null) return fetchedShop;
+    if (negocioId == null && shopRawData == null) return null;
 
-    if (bizId == null && businessName.trim().isEmpty && negocioObj.isEmpty) {
-      return null;
-    }
-
-    final map = <String, dynamic>{
-      ...negocioObj,
-      if (bizId != null) 'id': negocioObj['id'] ?? bizId,
-      if (bizId != null) 'id_negocio': negocioObj['id_negocio'] ?? bizId,
-      if (businessName.trim().isNotEmpty) 'nombre': businessName.trim(),
-      if (addressText != null && addressText.isNotEmpty) 'direccion': addressText,
-      if (imageUrl.isNotEmpty) 'imagenNegocio': imageUrl,
+    final baseMap = <String, dynamic>{
+      if (shopRawData != null) ...shopRawData,
+      'id': shopRawData?['id'] ?? shopRawData?['id_negocio'] ?? negocioId,
+      'id_negocio':
+          shopRawData?['id_negocio'] ?? shopRawData?['id'] ?? negocioId,
+      'nombre': nombreNegocio,
+      if (direccionNegocio != null &&
+          direccionNegocio != "Ubicación no especificada" &&
+          direccionNegocio != "Cargando ubicación...")
+        'direccion': direccionNegocio,
+      if (imagenNegocio != null && imagenNegocio.isNotEmpty)
+        'imagenNegocio': imagenNegocio,
     };
 
-    return Shop.fromJson(map);
+    return Shop.fromJson(baseMap);
   }
 
-  Widget _modalFallbackIcon() {
-    return Container(
-      width: 56,
-      height: 56,
-      decoration: BoxDecoration(
-        color: secondaryColor.withValues(alpha: 0.14),
-        borderRadius: BorderRadius.circular(14),
-      ),
-      child: Icon(
-        Icons.storefront_outlined,
-        color: secondaryColor,
-        size: 28,
+  void _openBusinessDetail({
+    required dynamic negocioId,
+    required String nombreNegocio,
+    String? direccionNegocio,
+    String? imagenNegocio,
+    Shop? fetchedShop,
+    Map<String, dynamic>? shopRawData,
+  }) {
+    final targetShop = _buildTargetShop(
+      negocioId: negocioId,
+      nombreNegocio: nombreNegocio,
+      direccionNegocio: direccionNegocio,
+      imagenNegocio: imagenNegocio,
+      fetchedShop: fetchedShop,
+      shopRawData: shopRawData,
+    );
+    if (targetShop == null) return;
+
+    Navigator.pushNamed(context, '/businessDetail', arguments: targetShop);
+  }
+
+  void _openBusinessMap({
+    required Shop? targetShop,
+    required String direccionNegocio,
+  }) {
+    if (targetShop == null) return;
+
+    final formattedAddress =
+        (direccionNegocio != "Ubicación no especificada" &&
+            direccionNegocio != "Cargando ubicación...")
+        ? direccionNegocio
+        : targetShop.direccion;
+
+    if (!targetShop.hasCoordinates &&
+        (formattedAddress == null || formattedAddress.trim().isEmpty)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            "Este negocio no tiene ubicación disponible en el mapa.",
+          ),
+        ),
+      );
+      return;
+    }
+
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => BusinessMapScreen(
+          shop: targetShop,
+          formattedAddress: formattedAddress,
+        ),
       ),
     );
   }
 
-  Widget _modalInfoRow(IconData icon, String label, String value) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 12),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Icon(icon, size: 18, color: secondaryColor),
-          const SizedBox(width: 12),
-          Text(
-            '$label: ',
-            style: TextStyle(
-              fontSize: 13.5,
-              fontWeight: FontWeight.w700,
-              color: textMainColor,
-            ),
-          ),
-          Expanded(
-            child: Text(
-              value,
-              style: TextStyle(
-                fontSize: 13.5,
-                color: textSecondaryColor,
+  void _showReservationDetail(Map<String, dynamic> res) {
+    final id = res['id_reserva'] ?? res['id'];
+
+    final negocioObj = res['negocio'] is Map
+        ? Map<String, dynamic>.from(res['negocio'] as Map)
+        : <String, dynamic>{};
+
+    final dynamic negocioId =
+        res['negocio_id'] ??
+        res['id_negocio'] ??
+        negocioObj['id'] ??
+        negocioObj['id_negocio'] ??
+        res['id_shop'] ??
+        res['shop_id'];
+
+    final int? parsedNegocioId = negocioId == null
+        ? null
+        : int.tryParse(negocioId.toString().trim());
+
+    final cachedShopDetail = parsedNegocioId != null
+        ? _shopDetailCache[parsedNegocioId]
+        : null;
+
+    final String initialNegocioName =
+        (res['negocio_nombre'] ??
+                negocioObj['nombre'] ??
+                negocioObj['name'] ??
+                'Negocio')
+            .toString();
+
+    final servicio = _resolveServiceLabel(res);
+    final cliente = _resolveClientName(res);
+    final fecha = res['fecha']?.toString() ?? '';
+    final horaRaw =
+        res['hora_inicio']?.toString() ?? res['hora']?.toString() ?? '';
+    final hora = horaRaw.length >= 5 ? horaRaw.substring(0, 5) : horaRaw;
+
+    final estado = (res['estado'] ?? 'Pendiente').toString();
+    final comentarioRaw = res['comentario']?.toString().trim() ?? '';
+    final comentario = comentarioRaw.isEmpty
+        ? 'Sin comentarios adicionales'
+        : comentarioRaw;
+
+    final bool canCancel =
+        estado.toLowerCase() == 'pendiente' ||
+        estado.toLowerCase() == 'confirmada';
+
+    final initialAddress = _resolveShopAddress(res);
+
+    String nombreNegocio = initialNegocioName;
+    String? imagenNegocio = _resolveImageUrl(
+      res['imagen'] ?? negocioObj['imagenNegocio'] ?? negocioObj['imagen'],
+    );
+    String direccionNegocio =
+        initialAddress ??
+        (parsedNegocioId != null
+            ? "Cargando ubicación..."
+            : "Ubicación no especificada");
+    String descripcionNegocio = "";
+    Shop? fetchedShop;
+    Map<String, dynamic>? fetchedShopMap;
+    bool isLoadingShopData =
+        parsedNegocioId != null && cachedShopDetail == null;
+    bool shopDataRequested = false;
+
+    void applyShopDetail(
+      ShopDetail shopDetail,
+      void Function(void Function()) updateState,
+    ) {
+      final resolvedShop = shopDetail.resolvedShop;
+      final formattedDetailAddress = _formatAddress(shopDetail.direccion);
+      final extraMap = <String, dynamic>{
+        if (shopDetail.direccion != null) 'direccion': shopDetail.direccion,
+      };
+      final shopLocation = resolvedShop.direccion?.trim().isNotEmpty == true
+          ? resolvedShop.direccion!.trim()
+          : (formattedDetailAddress ??
+                (resolvedShop.ciudad?.trim().isNotEmpty == true
+                    ? resolvedShop.ciudad!.trim()
+                    : (_resolveShopAddress(extraMap) ?? initialAddress)));
+
+      updateState(() {
+        fetchedShop = resolvedShop;
+        fetchedShopMap = extraMap.isNotEmpty ? extraMap : null;
+        if (resolvedShop.nombre.trim().isNotEmpty) {
+          nombreNegocio = resolvedShop.nombre.trim();
+        }
+        imagenNegocio =
+            _resolveImageUrl(resolvedShop.imagenNegocio) ?? imagenNegocio;
+        direccionNegocio = shopLocation ?? "Ubicación no especificada";
+        if (resolvedShop.descripcion.trim().isNotEmpty) {
+          descripcionNegocio = resolvedShop.descripcion.trim();
+        }
+        isLoadingShopData = false;
+      });
+    }
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: surfaceColor,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (modalContext) => StatefulBuilder(
+        builder: (context, setModalState) {
+          if (cachedShopDetail != null && fetchedShop == null) {
+            Future.microtask(() {
+              if (!context.mounted) return;
+              applyShopDetail(cachedShopDetail, setModalState);
+            });
+          }
+
+          Future<void> fetchShopInfo() async {
+            if (parsedNegocioId == null) {
+              if (!context.mounted) return;
+              setModalState(() {
+                direccionNegocio =
+                    initialAddress ?? "Ubicación no especificada";
+                isLoadingShopData = false;
+              });
+              return;
+            }
+
+            if (_shopDetailCache.containsKey(parsedNegocioId)) {
+              if (!context.mounted) return;
+              applyShopDetail(_shopDetailCache[parsedNegocioId]!, setModalState);
+              return;
+            }
+
+            try {
+              final shopDetail = await fetchShopDetail(parsedNegocioId);
+              _shopDetailCache[parsedNegocioId] = shopDetail;
+              if (!context.mounted) return;
+              applyShopDetail(shopDetail, setModalState);
+            } catch (_) {
+              if (!context.mounted) return;
+              setModalState(() {
+                direccionNegocio =
+                    initialAddress ?? "Ubicación no especificada";
+                isLoadingShopData = false;
+              });
+            }
+          }
+
+          if (!shopDataRequested && isLoadingShopData) {
+            shopDataRequested = true;
+            Future.microtask(fetchShopInfo);
+          }
+
+          final currentTargetShop = _buildTargetShop(
+            negocioId: parsedNegocioId ?? negocioId,
+            nombreNegocio: nombreNegocio,
+            direccionNegocio: direccionNegocio,
+            imagenNegocio: imagenNegocio,
+            fetchedShop: fetchedShop,
+            shopRawData:
+                fetchedShopMap ?? (negocioObj.isNotEmpty ? negocioObj : null),
+          );
+
+          return Padding(
+            padding: const EdgeInsets.all(24.0),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        "Detalle de Reserva",
+                        style: TextStyle(
+                          fontSize: 20,
+                          fontWeight: FontWeight.bold,
+                          color: textMainColor,
+                        ),
+                      ),
+                      _buildStatusBadge(estado),
+                    ],
+                  ),
+                  const Divider(height: 24),
+                  Row(
+                    children: [
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(10),
+                        child:
+                            (imagenNegocio != null && imagenNegocio!.isNotEmpty)
+                            ? Image.network(
+                                imagenNegocio!,
+                                width: 65,
+                                height: 65,
+                                fit: BoxFit.cover,
+                                errorBuilder: (_, _, _) => _placeholderImage(),
+                              )
+                            : _placeholderImage(),
+                      ),
+                      const SizedBox(width: 14),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              nombreNegocio,
+                              style: TextStyle(
+                                fontSize: 16,
+                                fontWeight: FontWeight.bold,
+                                color: textMainColor,
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            isLoadingShopData
+                                ? Row(
+                                    children: [
+                                      SizedBox(
+                                        height: 12,
+                                        width: 12,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                          color: primaryColor,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 6),
+                                      Text(
+                                        "Cargando ubicación...",
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          color: textSecondaryColor,
+                                        ),
+                                      ),
+                                    ],
+                                  )
+                                : Row(
+                                    children: [
+                                      Icon(
+                                        Icons.location_on,
+                                        size: 14,
+                                        color: primaryColor,
+                                      ),
+                                      const SizedBox(width: 4),
+                                      Expanded(
+                                        child: Text(
+                                          direccionNegocio,
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            color: textSecondaryColor,
+                                          ),
+                                          maxLines: 2,
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (descripcionNegocio.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      descripcionNegocio,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: textSecondaryColor,
+                        fontStyle: FontStyle.italic,
+                      ),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ],
+                  const SizedBox(height: 20),
+                  _detailRow(Icons.person_outline, "Cliente", cliente),
+                  _detailRow(Icons.storefront, "Negocio", nombreNegocio),
+                  _detailRow(Icons.cut, "Servicio", servicio),
+                  _detailRow(Icons.calendar_today, "Fecha", fecha),
+                  _detailRow(Icons.access_time, "Hora", hora),
+                  _detailRow(Icons.info_outline, "Estado", estado),
+                  _detailRow(Icons.comment, "Comentarios", comentario),
+                  const SizedBox(height: 16),
+                  if (currentTargetShop != null) ...[
+                    SizedBox(
+                      width: double.infinity,
+                      child: ElevatedButton.icon(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: secondaryColor,
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(vertical: 14),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                        ),
+                        icon: const Icon(Icons.storefront_outlined),
+                        label: const Text(
+                          "Ver negocio",
+                          style: TextStyle(fontWeight: FontWeight.bold),
+                        ),
+                        onPressed: () {
+                          Navigator.pop(modalContext);
+                          _openBusinessDetail(
+                            negocioId: parsedNegocioId ?? negocioId,
+                            nombreNegocio: nombreNegocio,
+                            direccionNegocio: direccionNegocio,
+                            imagenNegocio: imagenNegocio,
+                            fetchedShop: currentTargetShop,
+                            shopRawData:
+                                fetchedShopMap ??
+                                (negocioObj.isNotEmpty ? negocioObj : null),
+                          );
+                        },
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    SizedBox(
+                      width: double.infinity,
+                      child: OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: primaryColor,
+                          side: BorderSide(color: primaryColor),
+                          padding: const EdgeInsets.symmetric(vertical: 14),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                        ),
+                        icon: const Icon(Icons.map_outlined),
+                        label: const Text(
+                          "Ver en mapa",
+                          style: TextStyle(fontWeight: FontWeight.bold),
+                        ),
+                        onPressed: () {
+                          Navigator.pop(modalContext);
+                          _openBusinessMap(
+                            targetShop: currentTargetShop,
+                            direccionNegocio: direccionNegocio,
+                          );
+                        },
+                      ),
+                    ),
+                  ],
+                  if (canCancel && id != null) ...[
+                    const SizedBox(height: 10),
+                    SizedBox(
+                      width: double.infinity,
+                      child: OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: Colors.red,
+                          side: const BorderSide(color: Colors.red),
+                          padding: const EdgeInsets.symmetric(vertical: 14),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                        ),
+                        icon: const Icon(Icons.cancel_outlined),
+                        label: const Text(
+                          "Cancelar Reserva",
+                          style: TextStyle(fontWeight: FontWeight.bold),
+                        ),
+                        onPressed: () {
+                          Navigator.pop(modalContext);
+                          _confirmCancelDialog(id);
+                        },
+                      ),
+                    ),
+                  ],
+                ],
               ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  void _confirmCancelDialog(dynamic reservationId) {
+    showDialog(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text("¿Cancelar reserva?"),
+        content: const Text(
+          "Esta acción liberará el horario seleccionado y no se puede deshacer.",
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text("Volver"),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
+            onPressed: () {
+              Navigator.pop(dialogContext);
+              _cancelReservation(reservationId);
+            },
+            child: const Text(
+              "Sí, cancelar",
+              style: TextStyle(color: Colors.white),
             ),
           ),
         ],
@@ -366,381 +1005,36 @@ class _BookingListScreenState extends State<BookingListScreen> {
     );
   }
 
-  Future<void> _openReservationDetail(Map<String, dynamic> initialItem) async {
-    final resId = _extractReservationId(initialItem);
-
-    final wasUpdated = await showModalBottomSheet<bool>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: surfaceColor,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+  Widget _placeholderImage() {
+    return Container(
+      width: 65,
+      height: 65,
+      decoration: BoxDecoration(
+        color: secondaryColor.withValues(alpha: 0.2),
+        borderRadius: BorderRadius.circular(10),
       ),
-      builder: (sheetContext) {
-        Map<String, dynamic> detailData = Map<String, dynamic>.from(initialItem);
-        ShopDetail? shopDetail;
-        Shop? resolvedShop;
-        bool loadingFresh = true;
-        bool cancelling = false;
-        bool fetchedOnce = false;
-
-        return StatefulBuilder(
-          builder: (context, setModalState) {
-            if (!fetchedOnce) {
-              fetchedOnce = true;
-              Future<void> loadAllData() async {
-                Map<String, dynamic>? freshRes;
-                if (resId != null) {
-                  try {
-                    freshRes = await _fetchSingleReservationFromSupabase(resId);
-                  } catch (_) {}
-                }
-
-                final mergedRes = <String, dynamic>{
-                  ...detailData,
-                  ...?freshRes,
-                };
-
-                final bizId = _extractBusinessId(mergedRes);
-                ShopDetail? fetchedDetail;
-                Shop? fetchedShop;
-
-                if (bizId != null) {
-                  try {
-                    fetchedDetail = await fetchShopDetail(bizId);
-                    fetchedShop = fetchedDetail.resolvedShop;
-                  } catch (_) {}
-                }
-
-                if (!context.mounted) return;
-                setModalState(() {
-                  detailData = mergedRes;
-                  if (fetchedDetail != null) {
-                    shopDetail = fetchedDetail;
-                    resolvedShop = fetchedShop;
-                  }
-                  loadingFresh = false;
-                });
-              }
-
-              loadAllData();
-            }
-
-            final negocioObj = detailData['negocio'] is Map
-                ? Map<String, dynamic>.from(detailData['negocio'] as Map)
-                : const <String, dynamic>{};
-            final servicioObj = detailData['servicio'] is Map
-                ? Map<String, dynamic>.from(detailData['servicio'] as Map)
-                : const <String, dynamic>{};
-
-            final bizId = _extractBusinessId(detailData);
-            final business = (resolvedShop?.nombre.trim().isNotEmpty == true
-                    ? resolvedShop!.nombre
-                    : (detailData['negocio_nombre'] ??
-                            negocioObj['nombre'] ??
-                            negocioObj['name'] ??
-                            'Negocio'))
-                .toString();
-            final service = (detailData['servicio_nombre'] ??
-                    servicioObj['nombre'] ??
-                    servicioObj['name'] ??
-                    'Servicio')
-                .toString();
-            final clientName = (detailData['cliente_nombre'] ??
-                    detailData['usuario_nombre'] ??
-                    currentUserName)
-                .toString();
-
-            final addressText =
-                _buildAddressFromShopDetail(shopDetail, resolvedShop);
-            final address = addressText ?? 'Ubicación no especificada';
-
-            final imageUrl = _getImageUrl(
-              resolvedShop?.imagenNegocio ??
-                  detailData['imagen'] ??
-                  negocioObj['imagenNegocio'] ??
-                  negocioObj['imagen'],
-            );
-
-            final shopForNavigation = resolvedShop ??
-                _buildFallbackShop(
-                  detailData,
-                  bizId,
-                  business,
-                  addressText,
-                  imageUrl,
-                );
-
-            final date = (detailData['fecha'] ??
-                    detailData['fecha_reserva'] ??
-                    detailData['fecha_cita'] ??
-                    '')
-                .toString();
-            final timeRaw = (detailData['hora_inicio'] ??
-                    detailData['hora'] ??
-                    '')
-                .toString();
-            final time =
-                timeRaw.length >= 5 ? timeRaw.substring(0, 5) : timeRaw;
-            final status = (detailData['estado'] ?? 'pendiente').toString();
-            final commentRaw = detailData['comentario']?.toString().trim() ?? '';
-            final comment =
-                commentRaw.isEmpty ? 'Sin comentarios adicionales' : commentRaw;
-
-            final canCancel = status.toLowerCase() == 'pendiente' ||
-                status.toLowerCase() == 'confirmada';
-            final canShowRoute =
-                shopForNavigation != null && shopForNavigation.hasCoordinates;
-
-            return SafeArea(
-              child: Padding(
-                padding: EdgeInsets.fromLTRB(
-                  20,
-                  18,
-                  20,
-                  20 + MediaQuery.of(context).viewInsets.bottom,
-                ),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text(
-                          'Detalle de Reserva',
-                          style: TextStyle(
-                            fontSize: 18,
-                            fontWeight: FontWeight.bold,
-                            color: textMainColor,
-                          ),
-                        ),
-                        Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            if (loadingFresh) ...[
-                              SizedBox(
-                                width: 14,
-                                height: 14,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                  color: secondaryColor,
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                            ],
-                            _buildStatusBadge(status),
-                          ],
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 16),
-                    Row(
-                      children: [
-                        ClipRRect(
-                          borderRadius: BorderRadius.circular(14),
-                          child: imageUrl.isNotEmpty
-                              ? Image.network(
-                                  imageUrl,
-                                  width: 56,
-                                  height: 56,
-                                  fit: BoxFit.cover,
-                                  errorBuilder: (_, _, _) =>
-                                      _modalFallbackIcon(),
-                                )
-                              : _modalFallbackIcon(),
-                        ),
-                        const SizedBox(width: 14),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                business,
-                                style: TextStyle(
-                                  fontSize: 16,
-                                  fontWeight: FontWeight.bold,
-                                  color: textMainColor,
-                                ),
-                              ),
-                              const SizedBox(height: 4),
-                              Row(
-                                children: [
-                                  Icon(
-                                    Icons.location_on_outlined,
-                                    size: 14,
-                                    color: primaryColor,
-                                  ),
-                                  const SizedBox(width: 4),
-                                  Expanded(
-                                    child: Text(
-                                      address,
-                                      style: TextStyle(
-                                        fontSize: 12.5,
-                                        color: textSecondaryColor,
-                                      ),
-                                      maxLines: 2,
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 18),
-                    _modalInfoRow(
-                      Icons.person_outline,
-                      'Cliente',
-                      clientName,
-                    ),
-                    _modalInfoRow(
-                      Icons.storefront_outlined,
-                      'Negocio',
-                      business,
-                    ),
-                    _modalInfoRow(
-                      Icons.content_cut,
-                      'Servicio',
-                      service,
-                    ),
-                    _modalInfoRow(
-                      Icons.calendar_today_outlined,
-                      'Fecha',
-                      date,
-                    ),
-                    _modalInfoRow(
-                      Icons.access_time,
-                      'Hora',
-                      time,
-                    ),
-                    _modalInfoRow(
-                      Icons.info_outline,
-                      'Estado',
-                      status.toLowerCase(),
-                    ),
-                    _modalInfoRow(
-                      Icons.notes,
-                      'Comentarios',
-                      comment,
-                    ),
-                    if (shopForNavigation != null) ...[
-                      const SizedBox(height: 6),
-                      SizedBox(
-                        width: double.infinity,
-                        child: OutlinedButton.icon(
-                          style: OutlinedButton.styleFrom(
-                            foregroundColor: primaryColor,
-                            side: BorderSide(color: primaryColor),
-                            padding: const EdgeInsets.symmetric(vertical: 13),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                          ),
-                          icon: const Icon(Icons.storefront_outlined, size: 18),
-                          label: const Text(
-                            'Ver negocio',
-                            style: TextStyle(fontWeight: FontWeight.w600),
-                          ),
-                          onPressed: () {
-                            Navigator.pop(sheetContext, false);
-                            Navigator.pushNamed(
-                              context,
-                              '/businessDetail',
-                              arguments: shopForNavigation,
-                            );
-                          },
-                        ),
-                      ),
-                    ],
-                    if (canShowRoute) ...[
-                      const SizedBox(height: 10),
-                      SizedBox(
-                        width: double.infinity,
-                        child: ElevatedButton.icon(
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: secondaryColor,
-                            foregroundColor: Colors.white,
-                            padding: const EdgeInsets.symmetric(vertical: 13),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                          ),
-                          icon: const Icon(Icons.route, size: 18),
-                          label: const Text(
-                            'Ver ruta al negocio',
-                            style: TextStyle(fontWeight: FontWeight.w600),
-                          ),
-                          onPressed: () {
-                            Navigator.pop(sheetContext, false);
-                            Navigator.push(
-                              context,
-                              MaterialPageRoute(
-                                builder: (_) => BusinessMapScreen(
-                                  shop: shopForNavigation,
-                                  formattedAddress: addressText,
-                                ),
-                              ),
-                            );
-                          },
-                        ),
-                      ),
-                    ],
-                    if (canCancel && resId != null) ...[
-                      const SizedBox(height: 10),
-                      SizedBox(
-                        width: double.infinity,
-                        child: OutlinedButton.icon(
-                          style: OutlinedButton.styleFrom(
-                            foregroundColor: Colors.red.shade700,
-                            side: BorderSide(color: Colors.red.shade300),
-                            padding: const EdgeInsets.symmetric(vertical: 13),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                          ),
-                          icon: cancelling
-                              ? SizedBox(
-                                  width: 16,
-                                  height: 16,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                    color: Colors.red.shade700,
-                                  ),
-                                )
-                              : const Icon(Icons.cancel_outlined, size: 18),
-                          label: Text(
-                            cancelling ? 'Cancelando...' : 'Cancelar Reserva',
-                            style: const TextStyle(fontWeight: FontWeight.w600),
-                          ),
-                          onPressed: cancelling
-                              ? null
-                              : () async {
-                                  setModalState(() => cancelling = true);
-                                  final ok = await _cancelReservationById(resId);
-                                  if (!context.mounted) return;
-                                  setModalState(() => cancelling = false);
-                                  if (ok) {
-                                    Navigator.pop(sheetContext, true);
-                                  }
-                                },
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-            );
-          },
-        );
-      },
+      child: Icon(Icons.store, color: secondaryColor, size: 30),
     );
+  }
 
-    if (wasUpdated == true && mounted) {
-      _fetchReservations();
-    }
+  Widget _detailRow(IconData icon, String label, String value) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(icon, size: 20, color: secondaryColor),
+          const SizedBox(width: 12),
+          Text(
+            "$label: ",
+            style: TextStyle(fontWeight: FontWeight.bold, color: textMainColor),
+          ),
+          Expanded(
+            child: Text(value, style: TextStyle(color: textSecondaryColor)),
+          ),
+        ],
+      ),
+    );
   }
 
   Widget _buildStatusBadge(String estado) {
@@ -748,10 +1042,7 @@ class _BookingListScreenState extends State<BookingListScreen> {
     Color txtColor = Colors.orange.shade900;
 
     final lower = estado.toLowerCase();
-    if (lower == 'confirmada' ||
-        lower == 'completada' ||
-        lower == 'finalizada' ||
-        lower == 'realizada') {
+    if (lower == 'confirmada' || lower == 'completada') {
       bgColor = Colors.green.shade100;
       txtColor = Colors.green.shade900;
     } else if (lower == 'cancelada') {
@@ -776,48 +1067,34 @@ class _BookingListScreenState extends State<BookingListScreen> {
     );
   }
 
-  Widget _buildTopBanner(BuildContext context) {
-    final topInset = MediaQuery.of(context).padding.top;
-
-    return Container(
-      width: double.infinity,
-      color: primaryColor,
-      padding: EdgeInsets.fromLTRB(20, topInset + 10, 16, 16),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          const Text(
-            "Mis Reservas",
-            style: TextStyle(
-              color: Colors.white,
-              fontSize: 20,
-              fontWeight: FontWeight.w500,
-            ),
-          ),
-          IconButton(
-            tooltip: "Favoritos",
-            onPressed: () => Navigator.pushNamed(context, '/favorites'),
-            icon: const Icon(
-              Icons.favorite,
-              color: Colors.white,
-              size: 24,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
   List<dynamic> get _filteredReservations {
-    final onlyMaps = reservations.whereType<Map>().toList();
-    if (selectedFilter == 'Todas') return onlyMaps;
-    return onlyMaps.where((r) {
-      final estado = (r['estado'] ?? '').toString().toLowerCase();
-      if (selectedFilter == 'Próximas') {
-        return estado == 'pendiente' || estado == 'confirmada';
+    final filtered = reservations.where((r) {
+      final map = r is Map ? Map<String, dynamic>.from(r) : <String, dynamic>{};
+
+      if (selectedFilter != 'Todas') {
+        final estado = (map['estado'] ?? '').toString().toLowerCase();
+        if (selectedFilter == 'Próximas') {
+          if (estado != 'pendiente' && estado != 'confirmada') return false;
+        } else if (selectedFilter == 'Canceladas') {
+          if (estado != 'cancelada' && estado != 'completada') return false;
+        }
       }
-      return estado == 'cancelada';
+
+      if (filterSpecificDate != null) {
+        final bookingDate = _parseDateOnly(map['fecha']);
+        if (bookingDate == null ||
+            bookingDate.year != filterSpecificDate!.year ||
+            bookingDate.month != filterSpecificDate!.month ||
+            bookingDate.day != filterSpecificDate!.day) {
+          return false;
+        }
+      }
+
+      return true;
     }).toList();
+
+    filtered.sort(_compareReservations);
+    return filtered;
   }
 
   @override
@@ -826,152 +1103,328 @@ class _BookingListScreenState extends State<BookingListScreen> {
 
     return Scaffold(
       backgroundColor: backgroundColor,
+      appBar: AppBar(
+        title: const Text(
+          "Mis Reservas",
+          style: TextStyle(color: Colors.white),
+        ),
+        backgroundColor: primaryColor,
+        iconTheme: const IconThemeData(color: Colors.white),
+      ),
       body: Column(
         children: [
-          _buildTopBanner(context),
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.fromLTRB(16, 14, 16, 6),
-            child: Row(
-              children: ['Todas', 'Próximas', 'Canceladas'].map((filter) {
-                final isSelected = selectedFilter == filter;
-                return Padding(
-                  padding: const EdgeInsets.only(right: 10),
-                  child: ChoiceChip(
-                    label: Text(filter),
-                    selected: isSelected,
-                    selectedColor: secondaryColor,
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 6),
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: ['Todas', 'Próximas', 'Canceladas'].map((filter) {
+                  final isSelected = selectedFilter == filter;
+                  return Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: ChoiceChip(
+                      showCheckmark: false,
+                      label: Text(filter),
+                      selected: isSelected,
+                      selectedColor: secondaryColor,
+                      backgroundColor: surfaceColor,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                        side: BorderSide(
+                          color: isSelected
+                              ? secondaryColor
+                              : textSecondaryColor.withValues(alpha: 0.25),
+                        ),
+                      ),
+                      labelStyle: TextStyle(
+                        fontSize: 13,
+                        fontWeight: isSelected
+                            ? FontWeight.bold
+                            : FontWeight.w500,
+                        color: isSelected ? Colors.white : textMainColor,
+                      ),
+                      onSelected: (_) =>
+                          setState(() => selectedFilter = filter),
+                    ),
+                  );
+                }).toList(),
+              ),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  ChoiceChip(
+                    showCheckmark: false,
+                    label: const Text("Recientes"),
+                    selected: sortMode == 'recientes',
+                    selectedColor: primaryColor,
                     backgroundColor: surfaceColor,
-                    showCheckmark: isSelected,
-                    checkmarkColor: Colors.white,
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(10),
                       side: BorderSide(
-                        color: isSelected
-                            ? secondaryColor
-                            : Colors.grey.shade300,
+                        color: sortMode == 'recientes'
+                            ? primaryColor
+                            : textSecondaryColor.withValues(alpha: 0.25),
                       ),
                     ),
                     labelStyle: TextStyle(
-                      color: isSelected ? Colors.white : textMainColor,
-                      fontWeight: FontWeight.w500,
+                      fontSize: 12.5,
+                      fontWeight: sortMode == 'recientes'
+                          ? FontWeight.bold
+                          : FontWeight.w500,
+                      color: sortMode == 'recientes'
+                          ? Colors.white
+                          : textMainColor,
                     ),
-                    onSelected: (_) => setState(() => selectedFilter = filter),
+                    onSelected: (_) => setState(() => sortMode = 'recientes'),
                   ),
-                );
-              }).toList(),
+                  const SizedBox(width: 8),
+                  ChoiceChip(
+                    showCheckmark: false,
+                    label: const Text("Antiguas"),
+                    selected: sortMode == 'antiguas',
+                    selectedColor: primaryColor,
+                    backgroundColor: surfaceColor,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                      side: BorderSide(
+                        color: sortMode == 'antiguas'
+                            ? primaryColor
+                            : textSecondaryColor.withValues(alpha: 0.25),
+                      ),
+                    ),
+                    labelStyle: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: sortMode == 'antiguas'
+                          ? FontWeight.bold
+                          : FontWeight.w500,
+                      color: sortMode == 'antiguas'
+                          ? Colors.white
+                          : textMainColor,
+                    ),
+                    onSelected: (_) => setState(() => sortMode = 'antiguas'),
+                  ),
+                  const SizedBox(width: 8),
+                  ChoiceChip(
+                    showCheckmark: false,
+                    label: Text(
+                      sortMode == 'por_fecha'
+                          ? (dateAscending ? "Fecha ↑" : "Fecha ↓")
+                          : "Por fecha",
+                    ),
+                    selected: sortMode == 'por_fecha',
+                    selectedColor: primaryColor,
+                    backgroundColor: surfaceColor,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                      side: BorderSide(
+                        color: sortMode == 'por_fecha'
+                            ? primaryColor
+                            : textSecondaryColor.withValues(alpha: 0.25),
+                      ),
+                    ),
+                    labelStyle: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: sortMode == 'por_fecha'
+                          ? FontWeight.bold
+                          : FontWeight.w500,
+                      color: sortMode == 'por_fecha'
+                          ? Colors.white
+                          : textMainColor,
+                    ),
+                    onSelected: (_) {
+                      setState(() {
+                        if (sortMode == 'por_fecha') {
+                          dateAscending = !dateAscending;
+                        } else {
+                          sortMode = 'por_fecha';
+                        }
+                      });
+                    },
+                  ),
+                  const SizedBox(width: 8),
+                  ActionChip(
+                    avatar: Icon(
+                      Icons.event,
+                      size: 16,
+                      color: filterSpecificDate != null
+                          ? Colors.white
+                          : secondaryColor,
+                    ),
+                    backgroundColor: filterSpecificDate != null
+                        ? secondaryColor
+                        : surfaceColor,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                      side: BorderSide(
+                        color: filterSpecificDate != null
+                            ? secondaryColor
+                            : textSecondaryColor.withValues(alpha: 0.25),
+                      ),
+                    ),
+                    label: Text(
+                      filterSpecificDate != null
+                          ? _formatDateIso(filterSpecificDate!)
+                          : "Día",
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: filterSpecificDate != null
+                            ? FontWeight.bold
+                            : FontWeight.w500,
+                        color: filterSpecificDate != null
+                            ? Colors.white
+                            : textMainColor,
+                      ),
+                    ),
+                    onPressed: _pickFilterDate,
+                  ),
+                  if (_hasActiveFilters) ...[
+                    const SizedBox(width: 8),
+                    ActionChip(
+                      avatar: Icon(
+                        Icons.filter_alt_off,
+                        size: 16,
+                        color: primaryColor,
+                      ),
+                      backgroundColor: surfaceColor,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                        side: BorderSide(
+                          color: primaryColor.withValues(alpha: 0.5),
+                        ),
+                      ),
+                      label: Text(
+                        "Limpiar",
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                          color: primaryColor,
+                        ),
+                      ),
+                      onPressed: _clearAllFilters,
+                    ),
+                  ],
+                ],
+              ),
             ),
           ),
           Expanded(
             child: isLoading
                 ? Center(child: CircularProgressIndicator(color: primaryColor))
                 : list.isEmpty
-                    ? Center(
-                        child: Text(
-                          "No tienes reservas en esta categoría.",
+                ? Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          "No tienes reservas con este filtro.",
                           style: TextStyle(color: textSecondaryColor),
                         ),
-                      )
-                    : RefreshIndicator(
-                        onRefresh: _fetchReservations,
-                        child: ListView.builder(
-                          padding: const EdgeInsets.all(16),
-                          itemCount: list.length,
-                          itemBuilder: (context, index) {
-                            final item =
-                                Map<String, dynamic>.from(list[index] as Map);
+                        if (_hasActiveFilters) ...[
+                          const SizedBox(height: 10),
+                          TextButton.icon(
+                            onPressed: _clearAllFilters,
+                            icon: const Icon(Icons.filter_alt_off, size: 18),
+                            label: const Text("Limpiar filtros"),
+                          ),
+                        ],
+                      ],
+                    ),
+                  )
+                : RefreshIndicator(
+                    onRefresh: _fetchReservations,
+                    child: ListView.builder(
+                      padding: const EdgeInsets.all(16),
+                      itemCount: list.length,
+                      itemBuilder: (context, index) {
+                        final item = Map<String, dynamic>.from(
+                          list[index] as Map,
+                        );
 
-                            final negocioObj = item['negocio'] is Map
-                                ? Map<String, dynamic>.from(
-                                    item['negocio'] as Map,
-                                  )
-                                : <String, dynamic>{};
-                            final servicioObj = item['servicio'] is Map
-                                ? Map<String, dynamic>.from(
-                                    item['servicio'] as Map,
-                                  )
-                                : <String, dynamic>{};
+                        final negocioObj = item['negocio'] is Map
+                            ? Map<String, dynamic>.from(item['negocio'] as Map)
+                            : <String, dynamic>{};
 
-                            final negocio = (item['negocio_nombre'] ??
+                        final negocio =
+                            (item['negocio_nombre'] ??
                                     negocioObj['nombre'] ??
                                     negocioObj['name'] ??
                                     'Negocio')
                                 .toString();
-                            final servicio = (item['servicio_nombre'] ??
-                                    servicioObj['nombre'] ??
-                                    servicioObj['name'] ??
-                                    'Servicio')
-                                .toString();
+                        final servicio = _resolveServiceLabel(item);
 
-                            final fecha = item['fecha']?.toString() ?? '';
-                            final horaRaw = item['hora_inicio']?.toString() ??
-                                item['hora']?.toString() ??
-                                '';
-                            final hora = horaRaw.length >= 5
-                                ? horaRaw.substring(0, 5)
-                                : horaRaw;
-                            final estado =
-                                (item['estado'] ?? 'Pendiente').toString();
+                        final fecha = item['fecha']?.toString() ?? '';
+                        final horaRaw =
+                            item['hora_inicio']?.toString() ??
+                            item['hora']?.toString() ??
+                            '';
+                        final hora = horaRaw.length >= 5
+                            ? horaRaw.substring(0, 5)
+                            : horaRaw;
+                        final estado = (item['estado'] ?? 'Pendiente')
+                            .toString();
 
-                            return Card(
-                              color: surfaceColor,
-                              margin: const EdgeInsets.only(bottom: 12),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(12),
-                              ),
-                              child: ListTile(
-                                contentPadding: const EdgeInsets.all(16),
-                                onTap: () => _openReservationDetail(item),
-                                title: Row(
-                                  mainAxisAlignment:
-                                      MainAxisAlignment.spaceBetween,
-                                  children: [
-                                    Expanded(
-                                      child: Text(
-                                        negocio,
-                                        style: TextStyle(
-                                          fontWeight: FontWeight.bold,
-                                          fontSize: 16,
-                                          color: textMainColor,
-                                        ),
-                                      ),
+                        return Card(
+                          color: surfaceColor,
+                          margin: const EdgeInsets.only(bottom: 12),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: ListTile(
+                            contentPadding: const EdgeInsets.all(16),
+                            onTap: () => _showReservationDetail(item),
+                            title: Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    negocio,
+                                    style: TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                      fontSize: 16,
+                                      color: textMainColor,
                                     ),
-                                    _buildStatusBadge(estado),
-                                  ],
-                                ),
-                                subtitle: Padding(
-                                  padding: const EdgeInsets.only(top: 8),
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        servicio,
-                                        style: TextStyle(
-                                          color: textMainColor,
-                                          fontWeight: FontWeight.w500,
-                                        ),
-                                      ),
-                                      const SizedBox(height: 4),
-                                      Text(
-                                        "📅 $fecha   •   🕒 $hora",
-                                        style: TextStyle(
-                                          color: textSecondaryColor,
-                                          fontSize: 13,
-                                        ),
-                                      ),
-                                    ],
                                   ),
                                 ),
-                                trailing: Icon(
-                                  Icons.chevron_right,
-                                  color: textSecondaryColor,
-                                ),
+                                _buildStatusBadge(estado),
+                              ],
+                            ),
+                            subtitle: Padding(
+                              padding: const EdgeInsets.only(top: 8),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    servicio,
+                                    style: TextStyle(
+                                      color: textMainColor,
+                                      fontWeight: FontWeight.w500,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    "📅 $fecha   •   🕒 $hora",
+                                    style: TextStyle(
+                                      color: textSecondaryColor,
+                                      fontSize: 13,
+                                    ),
+                                  ),
+                                ],
                               ),
-                            );
-                          },
-                        ),
-                      ),
+                            ),
+                            trailing: Icon(
+                              Icons.chevron_right,
+                              color: textSecondaryColor,
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
           ),
         ],
       ),

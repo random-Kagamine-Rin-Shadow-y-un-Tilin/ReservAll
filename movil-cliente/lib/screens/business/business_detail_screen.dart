@@ -1,8 +1,7 @@
-import 'dart:convert';
 import 'package:flutter/material.dart';
-import 'package:http/http.dart' as http;
 import '/models/shop.dart';
 import '/services/api_service.dart';
+import '/services/favorites_service.dart';
 import '/services/service_description_helper.dart';
 import '/models/service_model.dart';
 import '/services/service_detail_screen.dart';
@@ -55,8 +54,12 @@ class _BusinessDetailScreenState extends State<BusinessDetailScreen> {
       return;
     }
 
+    final initialFav = await FavoritesService.isFavorite(initialShop);
+    if (!mounted) return;
+
     setState(() {
       shop = initialShop;
+      isFavorite = initialFav;
       isLoading = true;
       errorMessage = null;
     });
@@ -68,13 +71,15 @@ class _BusinessDetailScreenState extends State<BusinessDetailScreen> {
       final resolvedShop = result.resolvedShop.copyWith(
         distanciaKm: result.resolvedShop.distanciaKm ?? initialShop.distanciaKm,
       );
+      final favStatus = await FavoritesService.isFavorite(resolvedShop);
+      if (!mounted) return;
 
       setState(() {
         detail = result;
         shop = resolvedShop;
+        isFavorite = favStatus;
         isLoading = false;
       });
-      await _checkIfFavorite(initialShop.id);
     } catch (_) {
       if (!mounted) return;
       setState(() {
@@ -84,91 +89,40 @@ class _BusinessDetailScreenState extends State<BusinessDetailScreen> {
     }
   }
 
-  Future<void> _checkIfFavorite(dynamic shopId) async {
-    try {
-      final response = await http.get(
-        Uri.parse("$baseUrl/client/favorites"),
-        headers: {"accept": "application/json", "x-api-key": apiKey},
-      );
-
-      if (response.statusCode == 200) {
-        final data = jsonDecode(response.body);
-        List favs = [];
-        if (data is List) {
-          favs = data;
-        } else if (data is Map) {
-          favs = data['favorites'] ?? data['data'] ?? [];
-        }
-
-        final exists = favs.any((item) {
-          if (item is! Map) return false;
-          final id = item['id'] ?? item['id_negocio'] ?? item['business_id'];
-          return id.toString() == shopId.toString();
-        });
-
-        if (mounted) {
-          setState(() {
-            isFavorite = exists;
-          });
-        }
-      }
-    } catch (e) {
-      debugPrint("Error al verificar favorito desde Supabase: $e");
-    }
-  }
-
   Future<void> _toggleFavorite() async {
-    if (shop == null) return;
-    final shopId = shop!.id;
+    final currentShop = shop;
+    if (currentShop == null) return;
 
-    try {
-      final endpoint = isFavorite
-          ? "/client/remove-favorite/$shopId"
-          : "/client/add-favorite/$shopId";
+    final nowFavorite = await FavoritesService.toggleFavorite(currentShop);
+    if (!mounted) return;
 
-      final response = await http.post(
-        Uri.parse("$baseUrl$endpoint"),
-        headers: {"accept": "application/json", "x-api-key": apiKey},
-      );
+    setState(() {
+      isFavorite = nowFavorite;
+    });
 
-      if (response.statusCode == 200 || response.statusCode == 201) {
-        if (!mounted) return;
-        setState(() {
-          isFavorite = !isFavorite;
-        });
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              isFavorite ? "Añadido a favoritos" : "Eliminado de favoritos",
-            ),
-            backgroundColor: primaryColor,
-            duration: const Duration(seconds: 1),
-          ),
-        );
-      } else {
-        debugPrint(
-          "Error del servidor al modificar favorito: ${response.statusCode} - ${response.body}",
-        );
-      }
-    } catch (e) {
-      debugPrint("Error de conexión al modificar favorito: $e");
-    }
-  }
-
-  void _openBusinessMap(Shop currentShop, String? addressText) {
-    if (!currentShop.hasCoordinates) return;
-    Navigator.push(
-      context,
-      MaterialPageRoute(
-        builder: (_) => BusinessMapScreen(
-          shop: currentShop,
-          formattedAddress: addressText,
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          nowFavorite ? "Añadido a favoritos" : "Eliminado de favoritos",
         ),
+        backgroundColor: primaryColor,
+        duration: const Duration(seconds: 1),
       ),
     );
   }
 
-  String _getImageUrl(dynamic rawImage) => resolveImageUrl(rawImage);
+  String _getImageUrl(dynamic rawImage) {
+    if (rawImage == null) return '';
+    String img = rawImage.toString().trim();
+    if (img.isEmpty || img == 'null') return '';
+    if (img.startsWith("http://") || img.startsWith("https://")) {
+      return img;
+    }
+    if (img.startsWith("/")) {
+      return "$baseUrl$img";
+    }
+    return "$baseUrl/static/$img";
+  }
 
   String _dayLabel(String? value) {
     if (value == null || value.trim().isEmpty) return '';
@@ -255,8 +209,7 @@ class _BusinessDetailScreenState extends State<BusinessDetailScreen> {
     final imageUrl = _getImageUrl(currentShop.imagenNegocio);
     final addressText = _addressLabel();
     final hasDescription = currentShop.descripcion.trim().isNotEmpty;
-    final hasInfoCard =
-        addressText != null ||
+    final hasInfoCard = addressText != null ||
         currentShop.precioMinimo != null ||
         currentShop.hasCoordinates;
 
@@ -533,7 +486,17 @@ class _BusinessDetailScreenState extends State<BusinessDetailScreen> {
                       borderRadius: BorderRadius.circular(10),
                     ),
                   ),
-                  onPressed: () => _openBusinessMap(currentShop, addressText),
+                  onPressed: () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => BusinessMapScreen(
+                          shop: currentShop,
+                          formattedAddress: addressText,
+                        ),
+                      ),
+                    );
+                  },
                   icon: const Icon(Icons.map_outlined, size: 18),
                   label: const Text("Ver en mapa"),
                 ),

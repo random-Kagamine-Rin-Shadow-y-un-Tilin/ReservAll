@@ -39,6 +39,27 @@ class _RegisterScreenState extends State<RegisterScreen> {
     super.dispose();
   }
 
+  String _parseErrorDetail(dynamic detail) {
+    if (detail == null) return "No se pudo completar el registro.";
+    if (detail is String && detail.trim().isNotEmpty) return detail.trim();
+    if (detail is List && detail.isNotEmpty) {
+      final messages = detail
+          .map((item) {
+            if (item is Map && item['msg'] != null) {
+              return item['msg'].toString();
+            }
+            return item.toString();
+          })
+          .where((m) => m.trim().isNotEmpty)
+          .toList();
+      if (messages.isNotEmpty) return messages.join('\n');
+    }
+    if (detail is Map && detail['msg'] != null) {
+      return detail['msg'].toString();
+    }
+    return detail.toString();
+  }
+
   Future<void> _registerClient() async {
     if (!_formKey.currentState!.validate()) return;
 
@@ -66,7 +87,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
         body: jsonEncode(bodyData),
       );
 
-      if (!mounted) return;
+      debugPrint("Register response [${response.statusCode}]: ${response.body}");
       setState(() => isLoading = false);
 
       if (response.statusCode == 200 || response.statusCode == 201) {
@@ -90,9 +111,10 @@ class _RegisterScreenState extends State<RegisterScreen> {
         String errorMsg = "No se pudo completar el registro.";
         try {
           final errorBody = jsonDecode(response.body);
-          if (errorBody is Map<String, dynamic> &&
-              errorBody['detail'] != null) {
-            errorMsg = errorBody['detail'].toString();
+          if (errorBody is Map<String, dynamic>) {
+            errorMsg = _parseErrorDetail(
+              errorBody['detail'] ?? errorBody['message'] ?? errorBody['error'],
+            );
           }
         } catch (_) {}
 
@@ -105,9 +127,9 @@ class _RegisterScreenState extends State<RegisterScreen> {
         );
       }
     } catch (e) {
-      if (!mounted) return;
       setState(() => isLoading = false);
       debugPrint("Error de conexión en registro: $e");
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text("Error de conexión con el servidor."),
@@ -218,7 +240,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  "* Debe tener al menos 8 caracteres, una mayúscula, una minúscula y un número.",
+                  "* Debe tener al menos 8 caracteres, una mayúscula, una minúscula, un número y un carácter especial.",
                   style: TextStyle(
                     fontSize: 11,
                     color: primaryColor,
@@ -264,6 +286,11 @@ class _RegisterScreenState extends State<RegisterScreen> {
                     }
                     if (!value.contains(RegExp(r'[0-9]'))) {
                       return 'Debe incluir al menos un número';
+                    }
+                    if (!value.contains(
+                      RegExp(r'[!@#$%^&*(),.?":{}|<>_\-+=/\\\[\]~]'),
+                    )) {
+                      return 'Debe incluir al menos un carácter especial';
                     }
                     return null;
                   },

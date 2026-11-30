@@ -1,9 +1,8 @@
 import 'package:flutter/material.dart';
-import 'package:http/http.dart' as http;
 import 'dart:convert';
-import 'package:shared_preferences/shared_preferences.dart';
 import '/models/shop.dart';
 import '/services/api_service.dart';
+import '/services/booking_facade.dart';
 import '/services/service_description_helper.dart';
 
 class BookingCreateScreen extends StatefulWidget {
@@ -19,11 +18,12 @@ class _BookingCreateScreenState extends State<BookingCreateScreen> {
   Shop? shop;
   ShopDetail? detail;
 
-  List<int> selectedServiceIds = [];
+  int? selectedServiceId;
 
   DateTime selectedDate = DateTime.now();
   String? selectedTime;
   List<String> availableTimes = [];
+  String? noAvailabilityMessage;
 
   final TextEditingController commentController = TextEditingController();
 
@@ -67,27 +67,39 @@ class _BookingCreateScreenState extends State<BookingCreateScreen> {
     }
   }
 
-  int get _totalSelectedDurationMinutes {
+  String _normalizeSlot(String raw) => BookingFacade.normalizeSlot(raw);
+
+  Future<Set<String>> _getLocalBookedSlots(dynamic shopId, String dateStr) =>
+      BookingFacade.getLocalBookedSlots(shopId, dateStr);
+
+  Future<void> _markSlotBookedLocally(
+    dynamic shopId,
+    String dateStr,
+    String slot,
+  ) =>
+      BookingFacade.markSlotBookedLocally(shopId, dateStr, slot);
+
+  int get _selectedDurationMinutes {
+    if (selectedServiceId == null) return 30;
     final servicios = detail?.servicios ?? [];
-    int total = 0;
     for (final raw in servicios) {
+      if (raw is! Map) continue;
       final sId =
           int.tryParse((raw['id_servicio'] ?? raw['id'] ?? '0').toString()) ??
-          0;
-      if (selectedServiceIds.contains(sId)) {
-        final dur =
-            int.tryParse(
+              0;
+      if (sId == selectedServiceId) {
+        final dur = int.tryParse(
               (raw['duracion_minutos'] ?? raw['duracion'] ?? '30').toString(),
             ) ??
             30;
-        total += dur;
+        return dur > 0 ? dur : 30;
       }
     }
-    return total > 0 ? total : 30;
+    return 30;
   }
 
   int? _timeToMinutes(String hhmm) {
-    final clean = hhmm.trim();
+    final clean = _normalizeSlot(hhmm);
     if (clean.isEmpty) return null;
     final parts = clean.split(':');
     if (parts.length < 2) return null;
@@ -121,14 +133,96 @@ class _BookingCreateScreenState extends State<BookingCreateScreen> {
         .replaceAll('ú', 'u');
   }
 
-  List<String> _filterValidSlotsForSelectedServices(List<String> rawSlots) {
-    final totalDuration = _totalSelectedDurationMinutes;
+  bool _isSlotMarkedBookedInMap(Map slotMap) {
+    if (slotMap['disponible'] == false) return true;
+    if (slotMap['ocupado'] == true || slotMap['reservado'] == true) return true;
+    final status = (slotMap['estado'] ?? slotMap['status'] ?? '')
+        .toString()
+        .trim()
+        .toLowerCase();
+    return status == 'ocupado' ||
+        status == 'reservado' ||
+        status == 'bloqueado' ||
+        status == 'no_disponible';
+  }
+
+  String? _extractAvailableSlotString(dynamic slot) {
+    if (slot == null) return null;
+    if (slot is Map) {
+      if (_isSlotMarkedBookedInMap(slot)) return null;
+      final raw = (slot['hora_inicio'] ??
+              slot['hora'] ??
+              slot['inicio'] ??
+              slot['horario'] ??
+              slot['time'] ??
+              '')
+          .toString();
+      final norm = _normalizeSlot(raw);
+      return norm.isEmpty ? null : norm;
+    }
+    final norm = _normalizeSlot(slot.toString());
+    return norm.isEmpty ? null : norm;
+  }
+
+  Set<String> _extractBookedSlotsFromPayload(dynamic data) {
+    final booked = <String>{};
+    if (data is! Map) return booked;
+
+    final rawBooked = data['horarios_ocupados'] ??
+        data['ocupados'] ??
+        data['booked_slots'] ??
+        data['reservas'] ??
+        [];
+
+    if (rawBooked is List) {
+      for (final item in rawBooked) {
+        if (item is Map) {
+          final estado = (item['estado'] ?? '').toString().trim().toLowerCase();
+          if (estado == 'cancelada' || estado == 'rechazada') continue;
+          final s = _normalizeSlot(
+            (item['hora_inicio'] ?? item['hora'] ?? item['horario'] ?? '')
+                .toString(),
+          );
+          if (s.isNotEmpty) booked.add(s);
+        } else {
+          final s = _normalizeSlot(item.toString());
+          if (s.isNotEmpty) booked.add(s);
+        }
+      }
+    }
+
+    final rawSlots = data['horarios_disponibles'] ??
+        data['horarios'] ??
+        data['slots'] ??
+        data['disponibles'] ??
+        data['items'] ??
+        [];
+    if (rawSlots is List) {
+      for (final item in rawSlots) {
+        if (item is Map && _isSlotMarkedBookedInMap(item)) {
+          final s = _normalizeSlot(
+            (item['hora_inicio'] ?? item['hora'] ?? item['horario'] ?? '')
+                .toString(),
+          );
+          if (s.isNotEmpty) booked.add(s);
+        }
+      }
+    }
+
+    return booked;
+  }
+
+  List<String> _filterValidSlotsForSelectedService(
+    List<String> rawSlots,
+    Set<String> excludedBookedSlots,
+  ) {
+    final duration = _selectedDurationMinutes;
     final targetDay = _dayNameSpanish(selectedDate);
     final horarios = detail?.horarios ?? [];
 
     Map<String, dynamic>? daySchedule;
     for (final h in horarios) {
-      if (_normalizeDay(h['dia']?.toString() ?? '') == targetDay) {
+      if (h is Map && _normalizeDay(h['dia']?.toString() ?? '') == targetDay) {
         daySchedule = Map<String, dynamic>.from(h);
         break;
       }
@@ -151,10 +245,11 @@ class _BookingCreateScreenState extends State<BookingCreateScreen> {
         selectedDate.day == now.day;
     final currentMinutes = now.hour * 60 + now.minute;
 
-    return rawSlots.where((slot) {
+    return rawSlots.map(_normalizeSlot).where((slot) {
+      if (slot.isEmpty || excludedBookedSlots.contains(slot)) return false;
       final startMin = _timeToMinutes(slot);
       if (startMin == null) return false;
-      final endMin = startMin + totalDuration;
+      final endMin = startMin + duration;
 
       if (isToday && startMin <= currentMinutes) return false;
       if (closeMinutes != null && closeMinutes > 0 && endMin > closeMinutes) {
@@ -167,51 +262,35 @@ class _BookingCreateScreenState extends State<BookingCreateScreen> {
         return false;
       }
       return true;
-    }).toList();
+    }).toSet().toList()
+      ..sort();
   }
 
-  void _toggleService(int sId, bool shouldSelect) {
+  void _selectService(int sId) {
     if (sId <= 0) return;
     setState(() {
-      if (shouldSelect) {
-        if (!selectedServiceIds.contains(sId)) {
-          selectedServiceIds.add(sId);
-        }
-      } else {
-        selectedServiceIds.remove(sId);
-      }
+      selectedServiceId = selectedServiceId == sId ? null : sId;
     });
     _fetchAvailableTimes();
   }
 
-  String? _extractSlotString(dynamic slot) {
-    if (slot == null) return null;
-    String raw = '';
-    if (slot is Map) {
-      raw = (slot['hora_inicio'] ??
-              slot['hora'] ??
-              slot['inicio'] ??
-              slot['horario'] ??
-              slot['time'] ??
-              '')
-          .toString();
-    } else {
-      raw = slot.toString();
-    }
-    final trimmed = raw.trim();
-    if (trimmed.isEmpty) return null;
-    if (trimmed.contains('T')) {
-      final timePart = trimmed.split('T').last;
-      return timePart.length >= 5 ? timePart.substring(0, 5) : timePart;
-    }
-    return trimmed.length >= 5 ? trimmed.substring(0, 5) : trimmed;
+  String? _extractBackendDetail(String body) {
+    try {
+      final decoded = jsonDecode(body);
+      if (decoded is Map && decoded['detail'] != null) {
+        final msg = decoded['detail'].toString().trim();
+        if (msg.isNotEmpty) return msg;
+      }
+    } catch (_) {}
+    return null;
   }
 
   Future<void> _fetchAvailableTimes() async {
-    if (shop == null || selectedServiceIds.isEmpty) {
+    if (shop == null || selectedServiceId == null) {
       setState(() {
         availableTimes = [];
         selectedTime = null;
+        noAvailabilityMessage = null;
       });
       return;
     }
@@ -220,30 +299,28 @@ class _BookingCreateScreenState extends State<BookingCreateScreen> {
       isLoadingTimes = true;
       selectedTime = null;
       availableTimes = [];
+      noAvailabilityMessage = null;
     });
 
     final dateStr =
         "${selectedDate.year}-${selectedDate.month.toString().padLeft(2, '0')}-${selectedDate.day.toString().padLeft(2, '0')}";
-    final primaryServiceId = selectedServiceIds.first;
-
-    final url =
-        "$baseUrl/client/${shop!.id}/available-times?fecha=$dateStr&servicio_id=$primaryServiceId";
+    final serviceId = selectedServiceId!;
+    final localBooked = await _getLocalBookedSlots(shop!.id, dateStr);
 
     try {
-      final response = await http.get(
-        Uri.parse(url),
-        headers: {"accept": "application/json", "x-api-key": apiKey},
-      );
-
-      debugPrint(
-        "Available times [$url] -> ${response.statusCode}: ${response.body}",
+      final response = await BookingFacade.fetchAvailableTimesResponse(
+        shopId: shop!.id,
+        dateStr: dateStr,
+        serviceId: serviceId,
       );
 
       if (!mounted) return;
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
-        dynamic rawList = const [];
+        final serverBooked = _extractBookedSlotsFromPayload(data);
+        final allBooked = {...localBooked, ...serverBooked};
 
+        dynamic rawList = const [];
         if (data is Map) {
           rawList = data['horarios_disponibles'] ??
               data['horarios'] ??
@@ -261,21 +338,57 @@ class _BookingCreateScreenState extends State<BookingCreateScreen> {
           rawList = data;
         }
 
-        final List<String> parsedSlots = (rawList is List ? rawList : const [])
-            .map(_extractSlotString)
+        List<String> parsedSlots = (rawList is List ? rawList : const [])
+            .map(_extractAvailableSlotString)
             .whereType<String>()
-            .toSet()
             .toList();
 
-        final filteredSlots = _filterValidSlotsForSelectedServices(parsedSlots);
+        if (parsedSlots.isEmpty) {
+          final onlyRes = await BookingFacade.fetchAvailableTimesOnlyResponse(
+            shopId: shop!.id,
+            dateStr: dateStr,
+            serviceId: serviceId,
+          );
+          if (onlyRes.statusCode == 200) {
+            final onlyData = jsonDecode(onlyRes.body);
+            if (onlyData is List) {
+              parsedSlots = onlyData
+                  .map(_extractAvailableSlotString)
+                  .whereType<String>()
+                  .toList();
+            }
+          }
+        }
 
+        final filteredSlots =
+            _filterValidSlotsForSelectedService(parsedSlots, allBooked);
+
+        if (!mounted) return;
         setState(() {
           availableTimes = filteredSlots;
+          noAvailabilityMessage = filteredSlots.isEmpty
+              ? "No hay horarios disponibles para la fecha y servicio seleccionados."
+              : null;
+          isLoadingTimes = false;
+        });
+      } else if (response.statusCode == 404) {
+        final detailMsg = _extractBackendDetail(response.body);
+        setState(() {
+          availableTimes = [];
+          selectedTime = null;
+          noAvailabilityMessage = detailMsg ??
+              "No hay horarios disponibles para este negocio en la fecha seleccionada.";
           isLoadingTimes = false;
         });
       } else {
+        setState(() {
+          availableTimes = [];
+          selectedTime = null;
+          noAvailabilityMessage =
+              "No se pudieron consultar los horarios en este momento.";
+          isLoadingTimes = false;
+        });
         if (!mounted) return;
-        setState(() => isLoadingTimes = false);
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text("Error al cargar horarios (${response.statusCode})"),
@@ -284,7 +397,13 @@ class _BookingCreateScreenState extends State<BookingCreateScreen> {
       }
     } catch (e) {
       if (!mounted) return;
-      setState(() => isLoadingTimes = false);
+      setState(() {
+        availableTimes = [];
+        selectedTime = null;
+        noAvailabilityMessage =
+            "No se pudo verificar la disponibilidad por un error de conexión.";
+        isLoadingTimes = false;
+      });
       debugPrint("Error de conexión al buscar horarios: $e");
     }
   }
@@ -297,7 +416,6 @@ class _BookingCreateScreenState extends State<BookingCreateScreen> {
       lastDate: DateTime.now().add(const Duration(days: 90)),
     );
     if (picked != null && picked != selectedDate) {
-      if (!mounted) return;
       setState(() {
         selectedDate = picked;
       });
@@ -306,11 +424,11 @@ class _BookingCreateScreenState extends State<BookingCreateScreen> {
   }
 
   Future<void> _submitBooking() async {
-    if (selectedServiceIds.isEmpty || selectedTime == null) {
+    if (selectedServiceId == null || selectedTime == null) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text(
-            "Por favor selecciona al menos un servicio y un horario disponible.",
+            "Por favor selecciona un servicio y un horario disponible.",
           ),
         ),
       );
@@ -319,51 +437,28 @@ class _BookingCreateScreenState extends State<BookingCreateScreen> {
 
     setState(() => isLoading = true);
 
-    SharedPreferences prefs = await SharedPreferences.getInstance();
-    if (!mounted) return;
-    String? sessionCookie = prefs.getString('session_cookie');
-
-    final currentShop = shop;
-    if (currentShop == null) {
-      setState(() => isLoading = false);
-      return;
-    }
-
     final dateStr =
         "${selectedDate.year}-${selectedDate.month.toString().padLeft(2, '0')}-${selectedDate.day.toString().padLeft(2, '0')}";
+    final chosenTime = _normalizeSlot(selectedTime!);
 
     final Map<String, dynamic> bodyData = {
-      "negocio_id": currentShop.id,
-      "servicios_ids": selectedServiceIds,
-      "servicio_id": selectedServiceIds.first,
+      "negocio_id": int.tryParse(shop!.id.toString()) ?? 0,
+      "servicio_id": selectedServiceId,
       "fecha": dateStr,
-      "hora_inicio": selectedTime,
+      "hora_inicio": chosenTime,
       "comentario": commentController.text.trim().isEmpty
           ? null
           : commentController.text.trim(),
     };
 
-    Map<String, String> headers = {
-      "accept": "application/json",
-      "Content-Type": "application/json",
-      "x-api-key": apiKey,
-    };
-
-    if (sessionCookie != null) {
-      headers["Cookie"] = sessionCookie;
-    }
-
     try {
-      final response = await http.post(
-        Uri.parse("$baseUrl/client/reservations"),
-        headers: headers,
-        body: jsonEncode(bodyData),
-      );
+      final response = await BookingFacade.postReservation(bodyData);
 
       if (!mounted) return;
       setState(() => isLoading = false);
 
       if (response.statusCode == 200 || response.statusCode == 201) {
+        await _markSlotBookedLocally(shop!.id, dateStr, chosenTime);
         if (!mounted) return;
 
         showDialog(
@@ -372,7 +467,7 @@ class _BookingCreateScreenState extends State<BookingCreateScreen> {
           builder: (context) => AlertDialog(
             title: const Text("¡Reserva Exitosa!"),
             content: Text(
-              "Tu cita quedó registrada para el $dateStr a las $selectedTime.\n\nEl espacio ha sido bloqueado en la agenda.",
+              "Tu cita quedó registrada para el $dateStr a las $chosenTime.\n\nEl espacio ya no aparecerá disponible.",
             ),
             actions: [
               TextButton(
@@ -386,18 +481,16 @@ class _BookingCreateScreenState extends State<BookingCreateScreen> {
           ),
         );
       } else {
+        if (response.statusCode == 409) {
+          await _markSlotBookedLocally(shop!.id, dateStr, chosenTime);
+          if (mounted) _fetchAvailableTimes();
+        }
+
         String errorMsg = "No se pudo procesar la reserva.";
         try {
-          final decoded = jsonDecode(response.body);
-          if (decoded is Map) {
-            final detail = decoded['detail'] ?? decoded['message'];
-            if (detail is List) {
-              errorMsg = detail
-                  .map((item) => item is Map ? item['msg'] ?? item : item)
-                  .join('\n');
-            } else if (detail != null) {
-              errorMsg = detail.toString();
-            }
+          final errorBody = jsonDecode(response.body);
+          if (errorBody is Map && errorBody['detail'] != null) {
+            errorMsg = errorBody['detail'].toString();
           }
         } catch (_) {}
 
@@ -456,7 +549,7 @@ class _BookingCreateScreenState extends State<BookingCreateScreen> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              "1. Selecciona los servicios",
+              "1. Selecciona el servicio",
               style: TextStyle(
                 fontSize: 16,
                 fontWeight: FontWeight.bold,
@@ -465,7 +558,7 @@ class _BookingCreateScreenState extends State<BookingCreateScreen> {
             ),
             const SizedBox(height: 5),
             Text(
-              "Puedes elegir uno o varios servicios para tu cita.",
+              "Selecciona un servicio para tu reserva.",
               style: TextStyle(fontSize: 12, color: textSecondaryColor),
             ),
             const SizedBox(height: 10),
@@ -476,8 +569,7 @@ class _BookingCreateScreenState extends State<BookingCreateScreen> {
                       final servicioMap = Map<String, dynamic>.from(
                         servicio as Map,
                       );
-                      final int sId =
-                          int.tryParse(
+                      final int sId = int.tryParse(
                             (servicioMap['id_servicio'] ??
                                     servicioMap['id'] ??
                                     '0')
@@ -493,10 +585,10 @@ class _BookingCreateScreenState extends State<BookingCreateScreen> {
                       );
                       final sPrice = servicioMap['precio'];
                       final duracion = servicioMap['duracion_minutos'];
-                      final isSelected = selectedServiceIds.contains(sId);
+                      final isSelected = selectedServiceId == sId;
 
                       return GestureDetector(
-                        onTap: () => _toggleService(sId, !isSelected),
+                        onTap: () => _selectService(sId),
                         child: Container(
                           margin: const EdgeInsets.only(bottom: 10),
                           padding: const EdgeInsets.all(12),
@@ -512,12 +604,11 @@ class _BookingCreateScreenState extends State<BookingCreateScreen> {
                           ),
                           child: Row(
                             children: [
-                              Checkbox(
-                                value: isSelected,
+                              Radio<int>(
+                                value: sId,
+                                groupValue: selectedServiceId,
                                 activeColor: primaryColor,
-                                onChanged: (bool? value) {
-                                  _toggleService(sId, value == true);
-                                },
+                                onChanged: (_) => _selectService(sId),
                               ),
                               Expanded(
                                 child: Column(
@@ -573,17 +664,6 @@ class _BookingCreateScreenState extends State<BookingCreateScreen> {
                       );
                     }).toList(),
                   ),
-            if (selectedServiceIds.length > 1) ...[
-              const SizedBox(height: 4),
-              Text(
-                "${selectedServiceIds.length} servicios seleccionados · Duración total: $_totalSelectedDurationMinutes min",
-                style: TextStyle(
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w600,
-                  color: secondaryColor,
-                ),
-              ),
-            ],
             const SizedBox(height: 20),
             Text(
               "2. Selecciona la fecha",
@@ -622,17 +702,40 @@ class _BookingCreateScreenState extends State<BookingCreateScreen> {
               ),
             ),
             const SizedBox(height: 10),
-            if (selectedServiceIds.isEmpty)
+            if (selectedServiceId == null)
               Text(
-                "Primero selecciona al menos un servicio.",
+                "Primero selecciona un servicio.",
                 style: TextStyle(color: textSecondaryColor),
               )
             else if (isLoadingTimes)
               CircularProgressIndicator(color: primaryColor)
             else if (availableTimes.isEmpty)
-              Text(
-                "No hay horarios disponibles para esta fecha.",
-                style: TextStyle(color: textSecondaryColor),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: surfaceColor,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: primaryColor.withValues(alpha: 0.4),
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    Icon(Icons.event_busy, color: primaryColor, size: 20),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        noAvailabilityMessage ??
+                            "No hay horarios disponibles para esta fecha.",
+                        style: TextStyle(
+                          color: textMainColor,
+                          fontSize: 13.5,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               )
             else
               Wrap(

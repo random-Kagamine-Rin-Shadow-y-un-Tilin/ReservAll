@@ -21,7 +21,7 @@ class LocationService {
     if (!serviceEnabled) {
       return const LocationResult(
         errorMessage:
-            'Activa la ubicación (GPS) en tu dispositivo para ver negocios cercanos.',
+            'Activa la ubicación en tu dispositivo para ver negocios cercanos.',
         openSettingsSuggested: true,
       );
     }

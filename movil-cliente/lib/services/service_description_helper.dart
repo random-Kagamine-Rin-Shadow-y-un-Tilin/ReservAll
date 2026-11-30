@@ -1,17 +1,4 @@
 class ServiceDescriptionHelper {
-  static const Map<int, String> _descriptionById = {
-    1: 'Primera sesión de evaluación',
-    2: 'Múltiples consultas para desarrollar software',
-    8: 'Corte completo según el pedido de cliente',
-    11: 'Cortamos greña ola',
-  };
-
-  static const Map<String, String> _descriptionByName = {
-    'consulta inicial': 'Primera sesión de evaluación',
-    'consulta de software': 'Múltiples consultas para desarrollar software',
-    'corte de greña': 'Corte completo según el pedido de cliente',
-  };
-
   static String resolve({
     Map<String, dynamic>? raw,
     int? serviceId,
@@ -46,17 +33,6 @@ class ServiceDescriptionHelper {
           lowerCurrent != 'sin descripción' &&
           lowerCurrent != 'sin descripción disponible.') {
         return cleanedCurrent;
-      }
-    }
-
-    if (serviceId != null && _descriptionById.containsKey(serviceId)) {
-      return _descriptionById[serviceId]!;
-    }
-
-    if (serviceName != null) {
-      final normalizedName = serviceName.trim().toLowerCase();
-      if (_descriptionByName.containsKey(normalizedName)) {
-        return _descriptionByName[normalizedName]!;
       }
     }
 

@@ -5,29 +5,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '/services/api_service.dart';
 import 'register_screen.dart';
 
-/// Extrae las cookies de sesión del encabezado `set-cookie` para enviarlas
-/// como `Cookie` en las siguientes peticiones (sin atributos como Path/HttpOnly).
-String _cookieHeaderFromSetCookie(String? rawSetCookie) {
-  if (rawSetCookie == null || rawSetCookie.trim().isEmpty) return '';
-
-  final values = <String>[];
-  for (final name in const ['SNRL_access_token', 'SNRL_refresh_token']) {
-    final match = RegExp('$name=([^;,\\s]+)').firstMatch(rawSetCookie);
-    if (match != null) {
-      values.add('$name=${match.group(1)}');
-    }
-  }
-
-  if (values.isEmpty) {
-    final firstPair = rawSetCookie.split(',').first.split(';').first.trim();
-    if (firstPair.contains('=')) {
-      values.add(firstPair);
-    }
-  }
-
-  return values.join('; ');
-}
-
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
 
@@ -42,6 +19,8 @@ class _LoginScreenState extends State<LoginScreen> {
 
   bool isLoading = false;
   bool _obscurePassword = true;
+  String? _emailError;
+  String? _passwordError;
 
   final Color primaryColor = const Color(0xFFE2725B);
   final Color secondaryColor = const Color(0xFF2A9D8F);
@@ -57,15 +36,83 @@ class _LoginScreenState extends State<LoginScreen> {
     super.dispose();
   }
 
+  bool _isValidEmail(String value) {
+    final emailRegex = RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$');
+    return emailRegex.hasMatch(value.trim());
+  }
+
+  void _classifyServerError(int statusCode, String rawDetail) {
+    final detail = rawDetail.trim();
+    final lower = detail.toLowerCase();
+
+    final mentionsPassword = lower.contains('password') ||
+        lower.contains('contraseña') ||
+        lower.contains('contrasena') ||
+        lower.contains('clave');
+
+    final mentionsEmailOrUser = lower.contains('correo') ||
+        lower.contains('email') ||
+        lower.contains('usuario') ||
+        lower.contains('user') ||
+        lower.contains('not found') ||
+        lower.contains('no existe') ||
+        lower.contains('registrad');
+
+    setState(() {
+      _emailError = null;
+      _passwordError = null;
+
+      if (mentionsPassword && !mentionsEmailOrUser) {
+        _passwordError = detail.isNotEmpty
+            ? detail
+            : "Contraseña incorrecta. Verifica e inténtalo de nuevo.";
+      } else if (mentionsEmailOrUser && !mentionsPassword) {
+        _emailError = detail.isNotEmpty
+            ? detail
+            : "Correo incorrecto o no registrado.";
+      } else if (statusCode == 404) {
+        _emailError = "Correo incorrecto o no registrado.";
+      } else {
+     
+        final genericMsg = detail.isNotEmpty
+            ? detail
+            : "Verifica tu correo o contraseña.";
+        _emailError = genericMsg;
+        _passwordError = genericMsg;
+      }
+    });
+  }
+
   Future<void> _login() async {
-    if (!_formKey.currentState!.validate()) return;
+    setState(() {
+      _emailError = null;
+      _passwordError = null;
+    });
+
+    final String cleanEmail = emailController.text.trim();
+    final String cleanPassword = passwordController.text.trim();
+
+    if (cleanEmail.isEmpty) {
+      setState(() => _emailError = 'Ingresa tu correo electrónico');
+      return;
+    }
+    if (!_isValidEmail(cleanEmail)) {
+      setState(() {
+        _emailError = 'Correo incorrecto. Ingresa un formato válido.';
+      });
+      return;
+    }
+    if (cleanPassword.isEmpty) {
+      setState(() => _passwordError = 'Ingresa tu contraseña');
+      return;
+    }
 
     setState(() => isLoading = true);
 
-    final String cleanEmail = emailController.text.trim();
+    final String normalizedEmail = cleanEmail.toLowerCase();
     final Map<String, dynamic> bodyData = {
       "correo": cleanEmail,
-      "password": passwordController.text.trim(),
+      "password": cleanPassword,
     };
 
     try {
@@ -86,12 +133,11 @@ class _LoginScreenState extends State<LoginScreen> {
         final prefs = await SharedPreferences.getInstance();
         await prefs.setString('user_email', cleanEmail);
         await prefs.setString('correo', cleanEmail);
+        await prefs.setString('last_logged_email', normalizedEmail);
 
-        final cookieHeader = _cookieHeaderFromSetCookie(
-          response.headers['set-cookie'],
-        );
-        if (cookieHeader.isNotEmpty) {
-          await prefs.setString('session_cookie', cookieHeader);
+        String? rawCookie = response.headers['set-cookie'];
+        if (rawCookie != null) {
+          await prefs.setString('session_cookie', rawCookie);
         }
 
         try {
@@ -100,19 +146,23 @@ class _LoginScreenState extends State<LoginScreen> {
             final userMap = (decoded['user'] is Map<String, dynamic>)
                 ? decoded['user'] as Map<String, dynamic>
                 : (decoded['usuario'] is Map<String, dynamic>)
-                ? decoded['usuario'] as Map<String, dynamic>
-                : decoded;
+                    ? decoded['usuario'] as Map<String, dynamic>
+                    : decoded;
 
-            final apiName = (userMap['nombre'] ?? userMap['name'])
-                ?.toString()
-                .trim();
+            final apiName =
+                (userMap['nombre'] ?? userMap['name'])?.toString().trim();
             if (apiName != null && apiName.isNotEmpty) {
               await prefs.setString('user_name', apiName);
               await prefs.setString('nombre', apiName);
-              await prefs.setString(
-                'profile_name_${cleanEmail.toLowerCase()}',
-                apiName,
-              );
+              await prefs.setString('profile_name_$normalizedEmail', apiName);
+            }
+
+            final apiPhone =
+                (userMap['telefono'] ?? userMap['phone'])?.toString().trim();
+            if (apiPhone != null && apiPhone.isNotEmpty) {
+              await prefs.setString('user_phone', apiPhone);
+              await prefs.setString('telefono', apiPhone);
+              await prefs.setString('profile_phone_$normalizedEmail', apiPhone);
             }
           }
         } catch (_) {}
@@ -132,25 +182,26 @@ class _LoginScreenState extends State<LoginScreen> {
         try {
           final errorBody = jsonDecode(response.body);
           if (errorBody is Map<String, dynamic>) {
-            errorMsg = (errorBody['detail'] ?? '').toString();
+            errorMsg = (errorBody['detail'] ??
+                    errorBody['message'] ??
+                    errorBody['error'] ??
+                    '')
+                .toString();
           }
         } catch (_) {}
 
-        String displayMessage = "Correo no registrado o contraseña incorrecta.";
-        if (response.statusCode == 401 ||
-            response.statusCode == 404 ||
-            errorMsg.toLowerCase().contains("not found") ||
-            errorMsg.toLowerCase().contains("credential")) {
-          displayMessage =
-              "Este correo no está registrado. Por favor, regístrate primero.";
-        }
+        _classifyServerError(response.statusCode, errorMsg);
 
         if (!mounted) return;
+        final snackText = _emailError ??
+            _passwordError ??
+            "Verifica tu correo o contraseña.";
+
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text(displayMessage),
+            content: Text(snackText),
             backgroundColor: Colors.red,
-            duration: const Duration(seconds: 4),
+            duration: const Duration(seconds: 3),
           ),
         );
       }
@@ -167,8 +218,20 @@ class _LoginScreenState extends State<LoginScreen> {
     }
   }
 
+  OutlineInputBorder _fieldBorder({Color? color, double width = 1.2}) {
+    return OutlineInputBorder(
+      borderRadius: BorderRadius.circular(12),
+      borderSide: color == null
+          ? BorderSide.none
+          : BorderSide(color: color, width: width),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    final bool hasPasswordError = _passwordError != null;
+    final bool hasEmailError = _emailError != null;
+
     return Scaffold(
       backgroundColor: backgroundColor,
       body: Center(
@@ -198,30 +261,47 @@ class _LoginScreenState extends State<LoginScreen> {
                   "Correo electrónico",
                   style: TextStyle(
                     fontWeight: FontWeight.bold,
-                    color: textMainColor,
+                    color: hasEmailError ? Colors.red.shade700 : textMainColor,
                   ),
                 ),
                 const SizedBox(height: 8),
                 TextFormField(
                   controller: emailController,
                   keyboardType: TextInputType.emailAddress,
+                  onChanged: (_) {
+                    if (_emailError != null || _passwordError != null) {
+                      setState(() {
+                        _emailError = null;
+                        if (_passwordError == "Verifica tu correo o contraseña.") {
+                          _passwordError = null;
+                        }
+                      });
+                    }
+                  },
                   decoration: InputDecoration(
                     hintText: "correo@ejemplo.com",
+                    errorText: _emailError,
+                    errorMaxLines: 2,
                     filled: true,
-                    fillColor: surfaceColor,
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      borderSide: BorderSide.none,
+                    fillColor: hasEmailError
+                        ? Colors.red.withValues(alpha: 0.05)
+                        : surfaceColor,
+                    border: _fieldBorder(),
+                    enabledBorder: _fieldBorder(),
+                    focusedBorder: _fieldBorder(
+                      color: secondaryColor,
+                      width: 1.5,
                     ),
-                    prefixIcon: Icon(Icons.email, color: textSecondaryColor),
+                    errorBorder: _fieldBorder(color: Colors.red, width: 1.8),
+                    focusedErrorBorder: _fieldBorder(
+                      color: Colors.red,
+                      width: 2.0,
+                    ),
+                    prefixIcon: Icon(
+                      Icons.email,
+                      color: hasEmailError ? Colors.red : textSecondaryColor,
+                    ),
                   ),
-                  validator: (value) {
-                    if (value == null || value.trim().isEmpty) {
-                      return 'Ingresa tu correo';
-                    }
-                    if (!value.contains('@')) return 'Ingresa un correo válido';
-                    return null;
-                  },
                 ),
                 const SizedBox(height: 20),
 
@@ -229,36 +309,56 @@ class _LoginScreenState extends State<LoginScreen> {
                   "Contraseña",
                   style: TextStyle(
                     fontWeight: FontWeight.bold,
-                    color: textMainColor,
+                    color: hasPasswordError
+                        ? Colors.red.shade700
+                        : textMainColor,
                   ),
                 ),
                 const SizedBox(height: 8),
                 TextFormField(
                   controller: passwordController,
                   obscureText: _obscurePassword,
+                  onChanged: (_) {
+                    if (_passwordError != null) {
+                      setState(() => _passwordError = null);
+                    }
+                  },
                   decoration: InputDecoration(
                     hintText: "********",
+                    errorText: _passwordError,
+                    errorMaxLines: 2,
                     filled: true,
-                    fillColor: surfaceColor,
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      borderSide: BorderSide.none,
+                    fillColor: hasPasswordError
+                        ? Colors.red.withValues(alpha: 0.05)
+                        : surfaceColor,
+                    border: _fieldBorder(),
+                    enabledBorder: _fieldBorder(),
+                    focusedBorder: _fieldBorder(
+                      color: secondaryColor,
+                      width: 1.5,
                     ),
-                    prefixIcon: Icon(Icons.lock, color: textSecondaryColor),
+                    errorBorder: _fieldBorder(color: Colors.red, width: 1.8),
+                    focusedErrorBorder: _fieldBorder(
+                      color: Colors.red,
+                      width: 2.0,
+                    ),
+                    prefixIcon: Icon(
+                      Icons.lock,
+                      color: hasPasswordError ? Colors.red : textSecondaryColor,
+                    ),
                     suffixIcon: IconButton(
                       icon: Icon(
                         _obscurePassword
                             ? Icons.visibility_off
                             : Icons.visibility,
-                        color: textSecondaryColor,
+                        color: hasPasswordError
+                            ? Colors.red
+                            : textSecondaryColor,
                       ),
                       onPressed: () =>
                           setState(() => _obscurePassword = !_obscurePassword),
                     ),
                   ),
-                  validator: (value) => value == null || value.isEmpty
-                      ? 'Ingresa tu contraseña'
-                      : null,
                 ),
                 const SizedBox(height: 35),
 

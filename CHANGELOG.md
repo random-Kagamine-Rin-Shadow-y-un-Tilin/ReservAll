@@ -1,3 +1,10 @@
+# [1.1.0](https://github.com/random-Kagamine-Rin-Shadow-y-un-Tilin/ReservAll/compare/v1.0.1...v1.1.0) (2026-11-30)
+
+
+### Features
+
+* Logos en el sistema ([8b6c6e7](https://github.com/random-Kagamine-Rin-Shadow-y-un-Tilin/ReservAll/commit/8b6c6e710f78d97547e9f7007382d6aaa17fef4b))
+
 ## [1.0.1](https://github.com/random-Kagamine-Rin-Shadow-y-un-Tilin/ReservAll/compare/v1.0.0...v1.0.1) (2026-11-27)
 
 

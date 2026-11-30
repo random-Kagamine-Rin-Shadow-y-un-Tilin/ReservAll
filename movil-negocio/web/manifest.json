@@ -4,7 +4,7 @@
     "start_url": ".",
     "display": "standalone",
     "background_color": "#faf6f1",
-    "theme_color": "#020d31",
+    "theme_color": "#C65D45",
     "description": "Panel para negocios: administra tu perfil, servicios, personal, horarios, agenda y reservas.",
     "orientation": "portrait-primary",
     "prefer_related_applications": false,

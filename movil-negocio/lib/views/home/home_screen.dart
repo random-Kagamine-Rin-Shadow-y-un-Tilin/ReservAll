@@ -20,6 +20,7 @@ import '../shop/register_shop_screen.dart';
 import '../shop/services_screen.dart';
 import '../shop/shop_detail_screen.dart';
 import '../widgets/estado_reserva_chip.dart';
+import '../widgets/reservall_logo.dart';
 
 // Controlador para manejar el índice seleccionado
 class NavigationController extends ChangeNotifier {
@@ -292,7 +293,7 @@ class _HomeTabState extends State<HomeTab> {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Mi Negocio'),
+        title: const ReservAllLogo(height: 26, onDark: true),
         backgroundColor: Theme.of(context).primaryColor,
         foregroundColor: Colors.white,
         elevation: 2,

@@ -7,35 +7,37 @@ export function Brand({
   compact?: boolean;
   inverted?: boolean;
 }) {
+  // `inverted` se usa sobre fondos oscuros o de color, así que necesita la
+  // versión del logo con letras claras.
+  const logoSrc = inverted
+    ? "/brand/logo-completo-oscuro.svg"
+    : "/brand/logo-completo-claro.svg";
+  const markSrc = inverted
+    ? "/brand/icono-oscuro.svg"
+    : "/brand/icono-claro.svg";
+
   return (
     <Link
       to="/dashboard"
       className="group inline-flex items-center gap-3"
       aria-label="ReservAll, ir al panel"
     >
-      <span
-        className={`relative flex size-10 shrink-0 items-center justify-center rounded-xl font-display text-xl font-extrabold text-white shadow-[0_8px_18px_-10px_rgba(159,64,45,0.9)] transition-transform group-hover:-rotate-3 ${
-          inverted ? "bg-white text-primary" : "bg-primary"
-        }`}
-      >
-        R
-        <span
-          className={`absolute -right-1 -top-1 size-2.5 rounded-full ${
-            inverted ? "bg-highlight-soft" : "bg-highlight-soft"
-          }`}
+      {compact ? (
+        <img
+          src={markSrc}
+          alt=""
+          aria-hidden="true"
+          className="h-10 w-auto shrink-0 transition-transform group-hover:-rotate-3"
         />
-      </span>
-      {!compact && (
+      ) : (
         <span className="flex flex-col leading-none">
+          <img
+            src={logoSrc}
+            alt="ReservAll"
+            className="h-8 w-auto transition-transform group-hover:scale-[1.02] sm:h-9"
+          />
           <span
-            className={`font-display text-xl font-extrabold tracking-tight ${
-              inverted ? "text-white" : "text-foreground"
-            }`}
-          >
-            ReservAll
-          </span>
-          <span
-            className={`mt-1 text-[10px] font-semibold uppercase tracking-[0.18em] ${
+            className={`mt-1.5 text-[10px] font-semibold uppercase tracking-[0.18em] ${
               inverted ? "text-white/70" : "text-secondary-text"
             }`}
           >

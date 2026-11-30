@@ -6,6 +6,7 @@ import '../../utils/validators.dart';
 import '../widgets/custom_button.dart';
 import '../widgets/custom_text_field.dart';
 import '../widgets/loading_widget.dart';
+import '../widgets/reservall_logo.dart';
 import 'forgot_password_screen.dart';
 import 'register_screen.dart';
 import '../home/home_screen.dart';
@@ -70,11 +71,7 @@ class _LoginScreenState extends State<LoginScreen> {
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      Icon(
-                        Icons.storefront,
-                        size: 80,
-                        color: Theme.of(context).primaryColor,
-                      ),
+                      const ReservAllLogo(height: 56),
                       const SizedBox(height: 16),
                       Text(
                         'Bienvenido',

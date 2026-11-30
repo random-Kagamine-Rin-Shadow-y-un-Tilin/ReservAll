@@ -4,14 +4,20 @@
  * - Muestra las notificaciones push de las reservas.
  */
 
-const CACHE_VERSION = "reservall-shell-v3";
+const CACHE_VERSION = "reservall-shell-v4";
 const SHELL_URLS = [
   "/",
   "/index.html",
   "/manifest.webmanifest",
   "/favicon.svg",
+  "/brand/logo-completo-claro.svg",
+  "/brand/logo-completo-oscuro.svg",
+  "/brand/icono-claro.svg",
+  "/brand/icono-oscuro.svg",
+  "/icons/favicon-32.png",
   "/icons/icon-192.png",
   "/icons/icon-512.png",
+  "/icons/icon-maskable-192.png",
   "/icons/icon-maskable-512.png",
   "/icons/apple-touch-icon.png",
 ];

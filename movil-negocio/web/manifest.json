@@ -1,11 +1,11 @@
 {
-    "name": "srln_negocio_app",
-    "short_name": "srln_negocio_app",
+    "name": "ReservAll Negocio",
+    "short_name": "ReservAll",
     "start_url": ".",
     "display": "standalone",
-    "background_color": "#0175C2",
-    "theme_color": "#0175C2",
-    "description": "A new Flutter project.",
+    "background_color": "#faf6f1",
+    "theme_color": "#020d31",
+    "description": "Panel para negocios: administra tu perfil, servicios, personal, horarios, agenda y reservas.",
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
     "icons": [

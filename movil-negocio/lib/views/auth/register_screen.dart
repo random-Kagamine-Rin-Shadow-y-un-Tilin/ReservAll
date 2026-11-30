@@ -5,6 +5,7 @@ import '../../utils/validators.dart';
 import '../widgets/custom_button.dart';
 import '../widgets/custom_text_field.dart';
 import '../widgets/loading_widget.dart';
+import '../widgets/reservall_logo.dart';
 import 'login_screen.dart';
 
 class RegisterScreen extends StatefulWidget {
@@ -94,11 +95,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Icon(
-                    Icons.storefront,
-                    size: 64,
-                    color: Theme.of(context).primaryColor,
-                  ),
+                  const ReservAllLogo(height: 44),
                   const SizedBox(height: 24),
                   Text(
                     'Crear cuenta de negocio',

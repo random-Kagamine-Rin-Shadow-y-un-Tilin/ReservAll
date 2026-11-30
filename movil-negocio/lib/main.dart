@@ -68,7 +68,7 @@ class MyApp extends StatelessWidget {
       ],
       child: MaterialApp(
         navigatorKey: appNavigatorKey,
-        title: 'SRNL Back',
+        title: 'ReservAll Negocio',
         theme: AppTheme.lightTheme,
         home: Consumer<AuthController>(
           builder: (context, authController, child) {

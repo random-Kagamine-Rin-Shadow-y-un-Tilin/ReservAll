@@ -20,6 +20,8 @@ import {
   disablePushNotifications,
   enablePushNotifications,
   getPushStatus,
+  pushErrorInfo,
+  pushTroubleshootingHint,
   sendTestPush,
   type PushStatus,
 } from "../../../lib/push";
@@ -39,6 +41,7 @@ export function AccountPage() {
   const [pushStatus, setPushStatus] = useState<PushStatus>("available");
   const [pushBusy, setPushBusy] = useState(false);
   const [pushMessage, setPushMessage] = useState<string | null>(null);
+  const [pushHint, setPushHint] = useState<string | null>(null);
   const { canInstall, installed, install } = useInstallPrompt();
 
   useEffect(() => {
@@ -53,6 +56,7 @@ export function AccountPage() {
   async function handleEnablePush() {
     setPushBusy(true);
     setPushMessage(null);
+    setPushHint(null);
     try {
       const status = await enablePushNotifications();
       setPushStatus(status);
@@ -64,11 +68,9 @@ export function AccountPage() {
             : "No se pudo activar las notificaciones en este navegador.",
       );
     } catch (error) {
-      setPushMessage(
-        error instanceof Error
-          ? error.message
-          : "No pudimos activar las notificaciones push.",
-      );
+      const info = pushErrorInfo(error);
+      setPushMessage(info.message);
+      setPushHint(pushTroubleshootingHint(info.code));
     } finally {
       setPushBusy(false);
     }
@@ -77,6 +79,7 @@ export function AccountPage() {
   async function handleDisablePush() {
     setPushBusy(true);
     setPushMessage(null);
+    setPushHint(null);
     try {
       const status = await disablePushNotifications();
       setPushStatus(status);
@@ -95,6 +98,7 @@ export function AccountPage() {
   async function handleTestPush() {
     setPushBusy(true);
     setPushMessage(null);
+    setPushHint(null);
     try {
       await sendTestPush();
       setPushMessage("Notificación de prueba enviada. Revisa tu bandeja del sistema.");
@@ -211,7 +215,7 @@ export function AccountPage() {
                   <img
                     src={selectedShop.imagen_negocio}
                     alt={selectedShop.nombre}
-                    className="h-28 w-full rounded-xl object-cover"
+                    className="h-28 w-full rounded-xl bg-surface-muted object-contain"
                   />
                 ) : (
                   <div className="flex h-28 items-center justify-center rounded-xl bg-surface-muted text-3xl text-primary">
@@ -387,6 +391,12 @@ export function AccountPage() {
                 {pushMessage && (
                   <p className="mt-2 rounded-lg bg-card px-3 py-2 text-[11px] font-medium text-secondary-text">
                     {pushMessage}
+                  </p>
+                )}
+
+                {pushHint && (
+                  <p className="mt-2 rounded-lg border border-border/70 bg-surface/60 px-3 py-2 text-[11px] leading-relaxed text-secondary-text">
+                    {pushHint}
                   </p>
                 )}
               </div>

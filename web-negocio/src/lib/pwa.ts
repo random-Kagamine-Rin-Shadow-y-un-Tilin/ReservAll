@@ -1,5 +1,7 @@
 let registrationPromise: Promise<ServiceWorkerRegistration | null> | null = null;
 
+const SW_READY_TIMEOUT_MS = 8000;
+
 export function supportsServiceWorker(): boolean {
   return typeof window !== "undefined" && "serviceWorker" in navigator;
 }
@@ -24,6 +26,8 @@ export function registerServiceWorker(): Promise<ServiceWorkerRegistration | nul
     })
     .catch((error) => {
       console.warn("No se pudo registrar el service worker de ReservAll.", error);
+      // Permitir un nuevo intento si el fallo fue transitorio.
+      registrationPromise = null;
       return null;
     });
 
@@ -43,7 +47,15 @@ export async function waitForServiceWorker(): Promise<ServiceWorkerRegistration 
   if (!supportsServiceWorker()) return null;
 
   try {
-    return await navigator.serviceWorker.ready;
+    const ready = await Promise.race([
+      navigator.serviceWorker.ready,
+      new Promise<null>((resolve) => {
+        window.setTimeout(() => resolve(null), SW_READY_TIMEOUT_MS);
+      }),
+    ]);
+
+    if (ready) return ready.active ? ready : getServiceWorkerRegistration();
+    return getServiceWorkerRegistration();
   } catch {
     return getServiceWorkerRegistration();
   }

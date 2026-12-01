@@ -230,7 +230,7 @@ export function BusinessProfilePage() {
                 <img
                   src={general.imagen_negocio}
                   alt={general.nombre}
-                  className="size-24 rounded-2xl border-4 border-card object-cover shadow-lg sm:size-28"
+                  className="size-24 rounded-2xl border-4 border-card bg-surface-muted object-contain p-1 shadow-lg sm:size-28"
                 />
               ) : (
                 <span className="flex size-24 items-center justify-center rounded-2xl border-4 border-card bg-surface-muted text-3xl text-primary shadow-lg sm:size-28">

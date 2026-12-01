@@ -7,7 +7,13 @@ import {
 
 function isCacheable(url: string, options: RequestInit): boolean {
   const method = (options.method ?? "GET").toUpperCase();
-  return method === "GET" && url.startsWith(API_URL);
+  // La clave VAPID debe obtenerse siempre del servidor: una clave cacheada
+  // después de una rotación provoca suscripciones que nunca reciben avisos.
+  return (
+    method === "GET" &&
+    url.startsWith(API_URL) &&
+    !url.includes("/push/public-key")
+  );
 }
 
 async function storeResponse(url: string, res: Response): Promise<void> {

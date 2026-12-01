@@ -23,6 +23,7 @@ import {
   pushErrorInfo,
   pushTroubleshootingHint,
   sendTestPush,
+  showLocalNotification,
   type PushStatus,
 } from "../../../lib/push";
 import { useInstallPrompt } from "../../../shared/hooks/useInstallPrompt";
@@ -100,14 +101,47 @@ export function AccountPage() {
     setPushMessage(null);
     setPushHint(null);
     try {
-      await sendTestPush();
-      setPushMessage("Notificación de prueba enviada. Revisa tu bandeja del sistema.");
-    } catch (error) {
+      const sent = await sendTestPush();
       setPushMessage(
-        error instanceof Error
-          ? error.message
-          : "No pudimos enviar la notificación de prueba.",
+        sent > 0
+          ? `Notificación enviada a ${sent} dispositivo${sent === 1 ? "" : "s"}.`
+          : "El servidor no encontró una suscripción activa.",
       );
+      setPushHint(
+        sent > 0
+          ? "Si no aparece, revisa Windows > Sistema > Notificaciones (Chrome activado y No molestar desactivado) y la bandeja de notificaciones del sistema."
+          : "Desactiva y vuelve a activar las notificaciones para renovar la suscripción.",
+      );
+    } catch (error) {
+      const info = pushErrorInfo(error);
+      setPushMessage(info.message);
+      setPushHint(pushTroubleshootingHint(info.code));
+    } finally {
+      setPushBusy(false);
+    }
+  }
+
+  async function handleLocalTest() {
+    setPushBusy(true);
+    setPushMessage(null);
+    setPushHint(null);
+    try {
+      await showLocalNotification("Prueba local de ReservAll", {
+        body: "Si ves este aviso, el navegador puede mostrar notificaciones.",
+        tag: "reservall-prueba-local",
+        icon: "/icons/icon-192.png",
+        badge: "/icons/icon-192.png",
+        data: { url: "/perfil" },
+      });
+      setPushMessage(
+        "Aviso local solicitado. Si no aparece, el sistema o el navegador lo están bloqueando.",
+      );
+      setPushHint(
+        "Revisa Windows > Sistema > Notificaciones y Chrome > Configuración > Privacidad y seguridad > Configuración de sitios > Notificaciones.",
+      );
+    } catch (error) {
+      const info = pushErrorInfo(error);
+      setPushMessage(info.message);
     } finally {
       setPushBusy(false);
     }
@@ -349,6 +383,14 @@ export function AccountPage() {
                         onClick={handleTestPush}
                       >
                         Probar aviso
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        loading={pushBusy}
+                        onClick={handleLocalTest}
+                      >
+                        Probar en este dispositivo
                       </Button>
                       <Button
                         size="sm"

@@ -220,33 +220,45 @@ export function BusinessProfilePage() {
       />
 
       <section className="overflow-hidden rounded-3xl border border-border bg-card shadow-soft">
-        <div className="relative h-32 bg-gradient-to-r from-primary via-primary-soft to-highlight-soft sm:h-40">
+        <div className="relative h-44 bg-gradient-to-r from-primary via-primary-soft to-highlight-soft sm:h-56">
           <div className="absolute inset-0 bg-[radial-gradient(circle_at_20%_20%,rgba(255,255,255,0.25),transparent_45%)]" />
-        </div>
-        <div className="px-5 pb-5 sm:px-6">
-          <div className="flex items-end justify-between gap-4">
-            <div className="-mt-12 sm:-mt-14">
-              {hasImage ? (
-                <img
-                  src={general.imagen_negocio}
-                  alt={general.nombre}
-                  className="size-24 rounded-2xl border-4 border-card bg-surface-muted object-contain p-1 shadow-lg sm:size-28"
-                />
-              ) : (
-                <span className="flex size-24 items-center justify-center rounded-2xl border-4 border-card bg-surface-muted text-3xl text-primary shadow-lg sm:size-28">
-                  <LuStore />
-                </span>
-              )}
-            </div>
 
-            {isPublic !== null && (
-              <Badge tone={isPublic ? "success" : "neutral"} dot className="mb-1">
+          {hasImage ? (
+            <>
+              {/* Relleno con la propia imagen difuminada para evitar franjas vacías. */}
+              <img
+                src={general.imagen_negocio}
+                alt=""
+                aria-hidden="true"
+                className="absolute inset-0 h-full w-full scale-110 object-cover opacity-40 blur-2xl"
+              />
+              <img
+                src={general.imagen_negocio}
+                alt={general.nombre}
+                className="relative z-10 h-full w-full object-contain"
+              />
+            </>
+          ) : (
+            <span className="absolute inset-0 flex items-center justify-center text-4xl text-white/80">
+              <LuStore />
+            </span>
+          )}
+
+          {isPublic !== null && (
+            <div className="absolute right-4 top-4 z-20">
+              <Badge
+                tone={isPublic ? "success" : "neutral"}
+                dot
+                className="shadow-sm backdrop-blur"
+              >
                 {isPublic ? "Visible al público" : "Oculto al público"}
               </Badge>
-            )}
-          </div>
+            </div>
+          )}
+        </div>
 
-          <div className="mt-3">
+        <div className="px-5 pb-5 sm:px-6">
+          <div className="mt-4">
             <Badge tone="secondary">{categoryLabel(general.categoria_negocio)}</Badge>
             <h2 className="mt-1.5 font-display text-2xl font-extrabold text-foreground">
               {general.nombre}

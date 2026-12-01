@@ -400,13 +400,14 @@ export async function syncPushSubscription(): Promise<void> {
   }
 }
 
-export async function sendTestPush(): Promise<void> {
-  await jsonRequest(
+export async function sendTestPush(): Promise<number> {
+  const result = await jsonRequest<{ sent?: number }>(
     "/push/test",
     "POST",
     {},
     "No pudimos enviar la notificación de prueba.",
   );
+  return result?.sent ?? 0;
 }
 
 export async function showLocalNotification(

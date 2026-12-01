@@ -1,3 +1,10 @@
+## [1.1.3](https://github.com/random-Kagamine-Rin-Shadow-y-un-Tilin/ReservAll/compare/v1.1.2...v1.1.3) (2026-12-01)
+
+
+### Bug Fixes
+
+* Imagen de negocio ([f219b8e](https://github.com/random-Kagamine-Rin-Shadow-y-un-Tilin/ReservAll/commit/f219b8e40651313f74c30dd1aee7d52d86968bed))
+
 ## [1.1.2](https://github.com/random-Kagamine-Rin-Shadow-y-un-Tilin/ReservAll/compare/v1.1.1...v1.1.2) (2026-11-30)
 
 

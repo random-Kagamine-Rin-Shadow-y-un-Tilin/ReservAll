@@ -288,7 +288,7 @@ export function DashboardPage() {
               <img
                 src={selectedShop.imagen_negocio}
                 alt={selectedShop.nombre}
-                className="size-16 rounded-2xl border-2 border-white/30 object-cover shadow-lg sm:size-20"
+                className="size-16 rounded-2xl border-2 border-white/30 bg-white/10 object-contain p-1 shadow-lg sm:size-20"
               />
             ) : (
               <span className="flex size-16 items-center justify-center rounded-2xl border border-white/30 bg-white/10 text-2xl sm:size-20">

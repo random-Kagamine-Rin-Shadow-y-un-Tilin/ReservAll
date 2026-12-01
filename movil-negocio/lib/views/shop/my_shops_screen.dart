@@ -435,7 +435,7 @@ class _MyShopsScreenState extends State<MyShopsScreen> {
         img,
         width: size,
         height: size,
-        fit: BoxFit.cover,
+        fit: BoxFit.contain,
         loadingBuilder: (context, child, progress) {
           if (progress == null) return child;
           return Container(

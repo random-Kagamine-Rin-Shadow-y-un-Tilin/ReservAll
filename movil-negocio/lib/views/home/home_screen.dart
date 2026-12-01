@@ -799,7 +799,7 @@ class _HomeTabState extends State<HomeTab> {
                   shop.imagenNegocio!,
                   width: 50,
                   height: 50,
-                  fit: BoxFit.cover,
+                  fit: BoxFit.contain,
                   errorBuilder: (context, error, stackTrace) {
                     return Container(
                       width: 50,
@@ -1036,7 +1036,7 @@ class ShopsTab extends StatelessWidget {
                         shop.imagenNegocio!,
                         width: 80,
                         height: 80,
-                        fit: BoxFit.cover,
+                        fit: BoxFit.contain,
                         errorBuilder: (context, error, stackTrace) {
                           return Container(
                             width: 80,
